@@ -2,7 +2,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { SWRConfig, useSWRConfig } from 'swr';
 import { bindMutate, keys, persistentCache, prefetch, swrDefaults } from '@/lib/client';
-import { OverlayHost } from '@/components/ui';
+import { OverlayHost } from '@/components/kit';
 
 const noop = () => () => {};
 export const useMounted = () => useSyncExternalStore(noop, () => true, () => false);

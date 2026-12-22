@@ -4,7 +4,7 @@ import { Search } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { prefetchProduct, useProducts } from '@/lib/client';
 import type { ProductLite } from '@/lib/domain';
-import { Input } from '@/components/ui';
+import { Input } from '@/components/kit';
 import { StatusBadge } from './badges';
 import { Thumb } from './Thumb';
 

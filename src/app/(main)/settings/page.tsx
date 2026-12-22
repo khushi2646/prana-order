@@ -1,83 +1,65 @@
 'use client';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useCallback } from 'react';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { Gem, Hash, Keyboard, Palette, ShieldAlert, Tags } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { Page } from '@/components/ui';
+import { Button, Page } from '@/components/kit';
+import { Separator } from '@/components/ui/separator';
 import { StylesSection } from '@/components/settings/StylesSection';
 import { ShapesSection } from '@/components/settings/ShapesSection';
 import { AppearanceSection, CategoryCodesSection, DangerSection, ShortcutsSection } from '@/components/settings/sections';
 
 const SECTIONS = [
-  { id: 'styles', label: 'Product styles', Icon: Tags },
-  { id: 'shapes', label: 'Diamond shapes', Icon: Gem },
-  { id: 'codes', label: 'Categories and codes', Icon: Hash },
-  { id: 'appearance', label: 'Appearance', Icon: Palette },
-  { id: 'shortcuts', label: 'Keyboard shortcuts', Icon: Keyboard },
-  { id: 'danger', label: 'Danger zone', Icon: ShieldAlert },
+  { id: 'styles', label: 'Product styles', group: 'Catalogue', Icon: Tags },
+  { id: 'codes', label: 'Categories and codes', group: 'Catalogue', Icon: Hash },
+  { id: 'shapes', label: 'Diamond shapes', group: 'Diamonds', Icon: Gem },
+  { id: 'appearance', label: 'Appearance', group: 'This device', Icon: Palette },
+  { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'This device', Icon: Keyboard },
+  { id: 'danger', label: 'Danger zone', group: '', Icon: ShieldAlert },
 ] as const;
-
-/** Which section is nearest the top of the scrolling area, for the highlight in the section list. */
-function useActiveSection() {
-  const [active, setActive] = useState<string>(SECTIONS[0].id);
-  const held = useRef(0); // after a click in the list, keep that choice while the smooth scroll runs
-  useEffect(() => {
-    const root = document.getElementById('main');
-    const els = SECTIONS.map(s => document.getElementById(s.id)).filter((el): el is HTMLElement => !!el);
-    const pick = () => {
-      if (Date.now() < held.current) return;
-      const top = (root?.getBoundingClientRect().top ?? 0) + 150;
-      const atEnd = root ? root.scrollTop + root.clientHeight >= root.scrollHeight - 4 : false;
-      let cur = els[0]?.id ?? SECTIONS[0].id;
-      for (const el of els) if (el.getBoundingClientRect().top <= top) cur = el.id;
-      setActive(atEnd && root && root.scrollTop > 0 ? els[els.length - 1].id : cur);
-    };
-    pick();
-    const target: HTMLElement | Window = root ?? window;
-    target.addEventListener('scroll', pick, { passive: true });
-    window.addEventListener('resize', pick);
-    return () => { target.removeEventListener('scroll', pick); window.removeEventListener('resize', pick); };
-  }, []);
-  const choose = useCallback((id: string) => { held.current = Date.now() + 900; setActive(id); }, []);
-  return [active, choose] as const;
-}
+type SectionId = (typeof SECTIONS)[number]['id'];
 
 function SettingsScreen() {
-  const router = useRouter(), pathname = usePathname(), params = useSearchParams();
-  const [active, choose] = useActiveSection();
+  const pathname = usePathname(), params = useSearchParams();
+  const asked = params.get('section');
+  const active: SectionId = SECTIONS.find(s => s.id === asked)?.id ?? 'styles';
   const setParams = useCallback((patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params.toString());
     for (const [k, v] of Object.entries(patch)) { if (v) next.set(k, v); else next.delete(k); }
     const s = next.toString();
-    router.replace(`${s ? `${pathname}?${s}` : pathname}${window.location.hash}`, { scroll: false });
-  }, [params, pathname, router]);
-  const go = (id: string) => (e: React.MouseEvent) => {
-    e.preventDefault();
-    choose(id);
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${id}`);
-  };
+    window.history.replaceState(null, '', s ? `${pathname}?${s}` : pathname); // stays in sync with useSearchParams, no server round trip
+  }, [params, pathname]);
+  const go = (id: SectionId) => { setParams({ section: id === 'styles' ? null : id, cat: null, q: null }); document.getElementById('main')?.scrollTo({ top: 0 }); };
+  const here = SECTIONS.find(s => s.id === active)!;
 
   return (
-    <Page width="default" title="Settings" subtitle="Styles, shapes and this device">
-      <div className="lg:grid lg:grid-cols-[190px_minmax(0,1fr)] lg:gap-8">
-        <nav aria-label="Settings sections" className="-mx-4 mb-4 flex gap-1 overflow-x-auto px-4 lg:sticky lg:top-24 lg:mx-0 lg:mb-0 lg:flex-col lg:self-start lg:overflow-visible lg:px-0">
-          {SECTIONS.map(({ id, label, Icon }) => (
-            <a key={id} href={`#${id}`} onClick={go(id)} aria-current={active === id ? 'true' : undefined}
-              className={cn('flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-2.5 text-sm font-medium transition-colors',
-                active === id ? 'bg-sunken text-ink' : 'text-ink-3 hover:text-ink')}>
-              <Icon className={cn('h-4 w-4', active === id && id !== 'danger' && 'text-brand', active === id && id === 'danger' && 'text-danger')} />{label}
-            </a>
-          ))}
+    <Page title="Settings" subtitle={here.label}>
+      <div className="md:grid md:grid-cols-[200px_minmax(0,1fr)] md:gap-8 lg:grid-cols-[216px_minmax(0,1fr)] lg:gap-10">
+        <nav aria-label="Settings sections" className="-mx-4 mb-4 flex gap-1 overflow-x-auto border-b border-line px-4 pb-2 md:sticky md:top-[72px] md:mx-0 md:mb-0 md:flex-col md:gap-px md:self-start md:overflow-visible md:border-b-0 md:px-0 md:pb-0">
+          {SECTIONS.map(({ id, label, group, Icon }, i) => {
+            const on = active === id, danger = id === 'danger';
+            return (
+              <div key={id} className="contents">
+                {group !== (SECTIONS[i - 1]?.group ?? null) && (group
+                  ? <p className={cn('hidden px-2 pb-1 text-xs font-medium text-ink-3 md:block', i > 0 && 'pt-4')}>{group}</p>
+                  : <Separator className="mx-2 my-3 hidden w-auto! md:block" />)}
+                <Button variant="ghost" onClick={() => go(id)} aria-current={on ? 'page' : undefined}
+                  className={cn('shrink-0 justify-start gap-2.5 px-2 text-sm font-normal', on && 'bg-muted font-medium',
+                    danger ? (on ? 'text-danger hover:text-danger' : 'text-ink-2 hover:text-danger') : on ? 'text-foreground' : 'text-ink-2')}>
+                  <Icon className={cn('size-4 shrink-0', danger && on ? 'text-danger' : on ? 'text-foreground' : 'text-muted-foreground')} strokeWidth={1.75} />{label}
+                </Button>
+              </div>
+            );
+          })}
         </nav>
 
-        <div className="min-w-0 space-y-5 pb-10 [&>section]:scroll-mt-24">
-          <section id="styles"><StylesSection category={params.get('cat')} query={params.get('q') ?? ''} onCategory={c => setParams({ cat: c, q: null })} onQuery={q => setParams({ q: q || null })} /></section>
-          <section id="shapes"><ShapesSection /></section>
-          <section id="codes"><CategoryCodesSection /></section>
-          <section id="appearance"><AppearanceSection /></section>
-          <section id="shortcuts"><ShortcutsSection /></section>
-          <section id="danger"><DangerSection /></section>
+        <div className="min-w-0 pb-10">
+          {active === 'styles' && <StylesSection category={params.get('cat')} query={params.get('q') ?? ''} onCategory={c => setParams({ cat: c })} onQuery={q => setParams({ q: q || null })} />}
+          {active === 'codes' && <CategoryCodesSection />}
+          {active === 'shapes' && <ShapesSection />}
+          {active === 'appearance' && <AppearanceSection />}
+          {active === 'shortcuts' && <ShortcutsSection />}
+          {active === 'danger' && <DangerSection />}
         </div>
       </div>
     </Page>

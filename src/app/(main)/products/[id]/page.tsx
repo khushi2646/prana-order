@@ -1,40 +1,25 @@
 'use client';
 import { Suspense, use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Factory, History as HistoryIcon, Layers, Link2, MoreHorizontal, PackageX, Pencil, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, MoreHorizontal, PackageX, Pencil, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { ApiError, api, dropProduct, keys, prefetchProduct, useOrders, useProduct, useProducts } from '@/lib/client';
-import { PRODUCT_STATUSES, buildQueueCode } from '@/lib/catalog';
-import { STATUS_TONE, designNum, plural, type Product, type ProductLite } from '@/lib/domain';
-import { Button, Card, EmptyState, ErrorNote, IconButton, Input, Kbd, LinkButton, Menu, Modal, Page, Skeleton, Tabs, confirm, toast, toneClass, toneDot } from '@/components/ui';
-import { DetailsCard, LookSizeControl } from '@/components/product-detail/DetailsCard';
-import { Gallery } from '@/components/product-detail/Gallery';
-import { History, LinkedProducts, ManufacturingRuns, UsedInOrders, VersionsTable, ordersUsing } from '@/components/product-detail/Sections';
-import { SlotCard, VersionBar } from '@/components/product-detail/SlotCard';
-import { AddVersionDrawer, StoneLinesCard } from '@/components/product-detail/StoneLinesCard';
-import { slotsOf, useProductEditor, type ProductEditor } from '@/components/product-detail/editor';
+import { buildQueueCode } from '@/lib/catalog';
+import { designNum, plural, type Product, type ProductLite } from '@/lib/domain';
+import { Button, Card, EmptyState, ErrorNote, IconButton, Input, Kbd, LinkButton, Menu, Modal, Page, Skeleton, confirm, toast } from '@/components/kit';
+import { DesignPanel, LookSizeControl, StatusControl } from '@/components/product-detail/DesignPanel';
+import { HistoryPanel } from '@/components/product-detail/History';
+import { AddVersionDrawer, SpecPanel } from '@/components/product-detail/SpecPanel';
+import { StonesPanel, useStoneDraft } from '@/components/product-detail/StonesPanel';
+import { LinkedPanel, UsagePanel, ordersUsing, usageCounts } from '@/components/product-detail/Usage';
+import { Viewer } from '@/components/product-detail/Viewer';
+import { slotsOf, useProductEditor, type ProductEditor, type Slot } from '@/components/product-detail/editor';
 import { CopyButton } from '@/components/product-detail/fields';
 
-type Section = 'versions' | 'linked' | 'orders' | 'runs' | 'history';
-const SECTIONS: Section[] = ['versions', 'linked', 'orders', 'runs', 'history'];
-
-// ── Header pieces ─────────────────────────────────────────────────────────────
-
-function StatusControl({ status, onChange, disabled }: { status: string; onChange: (s: string) => void; disabled?: boolean }) {
-  const current = status || 'Pending';
-  return (
-    <Menu align="end" items={PRODUCT_STATUSES.map(s => ({
-      label: s, active: s === current, onSelect: () => { if (s !== current) onChange(s); },
-      icon: <span className={cn('ml-1 h-2 w-2 rounded-full', toneDot(STATUS_TONE[s] ?? 'neutral'))} />,
-    }))}
-      trigger={toggle => (
-        <button type="button" onClick={toggle} disabled={disabled} title="Change status" aria-label={`Status: ${current}. Change status`}
-          className={cn('inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-semibold transition-opacity hover:opacity-85 disabled:opacity-60', toneClass(STATUS_TONE[current] ?? 'neutral'))}>
-          <span className={cn('h-2 w-2 rounded-full', toneDot(STATUS_TONE[current] ?? 'neutral'))} />{current}<ChevronDown className="h-3.5 w-3.5 opacity-70" />
-        </button>
-      )} />
-  );
-}
+// Two columns on a wide screen: the design (picture and what it is) stays in view on the left, its versions scroll on the right.
+const GRID = 'grid gap-4 xl:grid-cols-[minmax(340px,1fr)_minmax(0,760px)] xl:items-start 2xl:grid-cols-[500px_minmax(0,1fr)]';
+const LEFT = 'contents xl:sticky xl:top-[68px] xl:-m-1 xl:block xl:max-h-[calc(100dvh-76px)] xl:space-y-4 xl:overflow-y-auto xl:p-1';
+const RIGHT = 'contents xl:block xl:min-w-0 xl:space-y-4';
 
 /** Rename the design number (checked against the rest of the catalogue; the queue code follows). */
 function RenameModal({ product, editor, onClose }: { product: Product; editor: ProductEditor; onClose: () => void }) {
@@ -63,12 +48,21 @@ function RenameModal({ product, editor, onClose }: { product: Product; editor: P
 
 function LoadingBody() {
   return (
+    <div className={GRID}>
+      <div className={LEFT}><Skeleton className="aspect-[4/3] w-full rounded-lg xl:aspect-square xl:max-h-[calc(100dvh-440px)]" /><Skeleton className="h-[220px] rounded-lg" /></div>
+      <div className={RIGHT}><Skeleton className="h-[250px] rounded-lg" /><Skeleton className="h-[320px] rounded-lg" /></div>
+    </div>
+  );
+}
+
+/** The open version: its facts on top, its stone lines underneath. They share the unsaved stone lines so the totals follow the typing. */
+function VersionArea({ product, slots, slot, editor, onDirty, onSelect, onAdd, onDelete }:
+  { product: Product; slots: Slot[]; slot: Slot; editor: ProductEditor; onDirty: (d: boolean) => void; onSelect: (n: number) => void; onAdd: () => void; onDelete: () => void }) {
+  const draft = useStoneDraft(slot, editor, onDirty);
+  return (
     <>
-      <div className="grid gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
-        <Skeleton className="h-[520px] rounded-lg" />
-        <div className="space-y-4"><Skeleton className="h-[280px] rounded-lg" /><Skeleton className="h-12 rounded-lg" /><Skeleton className="h-[180px] rounded-lg" /></div>
-      </div>
-      <Skeleton className="mt-4 h-[240px] rounded-lg" />
+      <div className="order-2 min-w-0"><SpecPanel product={product} slots={slots} slot={slot} lines={draft.lines} dirty={draft.dirty} editor={editor} onSelect={onSelect} onAdd={onAdd} onDelete={onDelete} /></div>
+      <div className="order-3 min-w-0"><StonesPanel key={slot.number} slot={slot} draft={draft} /></div>
     </>
   );
 }
@@ -127,7 +121,7 @@ function ProductDetail({ id }: { id: string }) {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !el || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
       const to = e.key === '[' || e.key === 'ArrowLeft' ? prev : e.key === ']' || e.key === 'ArrowRight' ? next : undefined;
       if (to) { e.preventDefault(); void go(`/products/${to._id}`); }
     };
@@ -135,18 +129,18 @@ function ProductDetail({ id }: { id: string }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [prev, next, go]);
 
-  // Open version and open section live in the URL, so links and Back keep their place.
+  // The open version lives in the URL, so links and Back keep their place. Written with the browser's own history call
+  // (Next keeps useSearchParams in step with it), so switching versions never waits for the server.
   const setQuery = useCallback((patch: Record<string, string | null>) => {
-    const q = new URLSearchParams(sp.toString());
+    const q = new URLSearchParams(window.location.search);
     for (const [k, v] of Object.entries(patch)) { if (v == null) q.delete(k); else q.set(k, v); }
     const s = q.toString();
-    router.replace(s ? `${pathname}?${s}` : pathname, { scroll: false });
-  }, [sp, pathname, router]);
+    window.history.replaceState(null, '', s ? `${pathname}?${s}` : pathname);
+  }, [pathname]);
 
   const slots = useMemo(() => (product ? slotsOf(product) : []), [product]);
   const wanted = parseInt(sp.get('v') ?? '1', 10);
   const slot = slots.find(s => s.number === wanted) ?? slots[0];
-  const section: Section = SECTIONS.includes(sp.get('tab') as Section) ? (sp.get('tab') as Section) : 'versions';
   const selectVersion = useCallback(async (n: number) => { if (n !== slot?.number && await leaveOk()) { setDirty(false); setQuery({ v: n === 1 ? null : String(n) }); } }, [slot?.number, leaveOk, setQuery]);
 
   const [addingVersion, setAddingVersion] = useState(false);
@@ -180,39 +174,34 @@ function ProductDetail({ id }: { id: string }) {
   if (!product && error) {
     const missing = error instanceof ApiError && (error.status === 404 || error.status === 400);
     return (
-      <Page title={lite ? <span className="code">{lite.designNumber}</span> : 'Product'} back={{ href: '/products', label: 'Products' }}>
+      <Page title={lite ? <span className="code">{lite.designNumber}</span> : 'Product'} back={{ href: '/products', label: 'Catalogue' }}>
         {missing
-          ? <Card><EmptyState icon={<PackageX />} title="This product does not exist" description="It may have been deleted, or the link is wrong." action={<LinkButton href="/products" variant="primary">Back to products</LinkButton>} /></Card>
+          ? <Card pad={false}><EmptyState icon={<PackageX />} title="This product does not exist" description="It may have been deleted, or the link is wrong." action={<LinkButton href="/products" variant="primary">Back to products</LinkButton>} /></Card>
           : <ErrorNote onRetry={() => void reload()}>{error instanceof Error ? error.message : 'The product could not be loaded.'}</ErrorNote>}
       </Page>
     );
   }
 
   const title = head ? (
-    <span className="inline-flex max-w-full items-center gap-1.5">
+    <span className="inline-flex max-w-full items-center gap-1">
       <span className="code truncate">{head.designNumber}</span>
       <CopyButton text={head.designNumber} label="Copy design number" />
     </span>
-  ) : <Skeleton className="h-8 w-44" />;
-
-  const subtitle = head ? (
-    <span className="inline-flex max-w-full items-center gap-1.5">
-      {head.queueCode && <><span className="code text-ink-2">{head.queueCode}</span><CopyButton text={head.queueCode} label="Copy queue code" className="-mx-1 h-5 w-5" /><span>·</span></>}
-      <span className="truncate">{[head.category, head.style].filter(Boolean).join(' · ') || 'No category yet'}</span>
-    </span>
-  ) : undefined;
+  ) : <Skeleton className="h-5 w-32" />;
+  const subtitle = head ? [head.category, head.style].filter(Boolean).join(' · ') || 'No category yet' : undefined;
+  const setStatus = (s: string) => { void editor.update({ status: s }).catch(() => {}); };
+  const setLook = (v: Product['lookSize']) => { void editor.update({ lookSize: v }).catch(() => {}); };
 
   const actions = (
     <>
       {total > 1 && position > 0 && (
-        <span className="mr-1 flex items-center gap-0.5">
+        <span className="flex items-center">
           <IconButton label={prev ? `Previous: ${prev.designNumber} ( [ )` : 'First product'} size="md" disabled={!prev} onClick={() => prev && void go(`/products/${prev._id}`)}><ChevronLeft className="h-4 w-4" /></IconButton>
-          <span className="num hidden min-w-16 text-center text-xs text-ink-3 sm:block">{position} of {total}</span>
+          <span className="num hidden min-w-[4.5rem] text-center text-xs text-ink-3 sm:block">{position} of {total}</span>
           <IconButton label={next ? `Next: ${next.designNumber} ( ] )` : 'Last product'} size="md" disabled={!next} onClick={() => next && void go(`/products/${next._id}`)}><ChevronRight className="h-4 w-4" /></IconButton>
         </span>
       )}
-      {head && <span className="hidden xl:inline-flex"><LookSizeControl value={head.lookSize} onChange={v => { void editor.update({ lookSize: v }).catch(() => {}); }} /></span>}
-      {head && <StatusControl status={head.status} onChange={s => { void editor.update({ status: s }).catch(() => {}); }} />}
+      {head && <span className="hidden items-center gap-2 md:flex"><LookSizeControl value={head.lookSize} onChange={setLook} /><StatusControl status={head.status} onChange={setStatus} /></span>}
       {head && (
         <Menu items={[
           { label: 'Copy design number', icon: <Copy />, onSelect: () => { void navigator.clipboard.writeText(head.designNumber).then(() => toast.success(`Copied ${head.designNumber}`), () => toast.error('Could not copy.')); } },
@@ -223,41 +212,43 @@ function ProductDetail({ id }: { id: string }) {
     </>
   );
 
+  const counts = usageCounts(usedIn);
+  const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const usage = product && (
+    <>
+      <Button size="xs" variant="ghost" onClick={() => jump('usage')} className={cn('-ml-1 h-5 px-1 font-normal text-ink-3', counts.open.length > 0 && 'font-medium text-ink')}>
+        {counts.open.length > 0 && <span className="size-1.5 rounded-full bg-info" />}
+        {ordersLoading && !orders ? 'Orders…' : counts.open.length > 0 ? `On ${plural(counts.open.length, 'open order')}` : counts.orders > 0 ? `${plural(counts.orders, 'past order')}` : 'Not ordered yet'}
+      </Button>
+      {(product.manufacturingRuns?.length ?? 0) > 0 && <Button size="xs" variant="ghost" onClick={() => jump('usage')} className="h-5 px-1 font-normal text-ink-3">{plural(product.manufacturingRuns.length, 'run')}</Button>}
+      {(product.linkedProducts?.length ?? 0) > 0 && <Button size="xs" variant="ghost" onClick={() => jump('linked')} className="h-5 px-1 font-normal text-ink-3">{product.linkedProducts.length} linked</Button>}
+    </>
+  );
+
   return (
-    <Page title={title} subtitle={subtitle} back={{ href: '/products', label: 'Products' }} actions={actions}>
+    <Page title={title} subtitle={subtitle} back={{ href: '/products', label: 'Catalogue' }} actions={actions}>
       {!product || !slot ? <LoadingBody /> : (
         <>
-          <div className="grid items-start gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
-            <Gallery product={product} editor={editor} />
-            <div className="min-w-0 space-y-4">
-              <DetailsCard product={product} editor={editor} />
-              <VersionBar slots={slots} active={slot.number} onSelect={n => void selectVersion(n)} onAdd={() => setAddingVersion(true)} />
-              <SlotCard key={slot.number} product={product} slot={slot} editor={editor} onDelete={() => void deleteVersion(slot.number)} />
+          <div className={cn(GRID, 'pb-14 md:pb-0')}>
+            <div className={LEFT}>
+              <div className="order-1 min-w-0"><Viewer product={product} editor={editor} /></div>
+              <div className="order-4 min-w-0"><DesignPanel product={product} editor={editor} usage={usage} /></div>
+            </div>
+            <div className={RIGHT}>
+              <VersionArea product={product} slots={slots} slot={slot} editor={editor} onDirty={setDirty}
+                onSelect={n => void selectVersion(n)} onAdd={() => setAddingVersion(true)} onDelete={() => void deleteVersion(slot.number)} />
+              <div className="order-5 min-w-0"><UsagePanel product={product} rows={usedIn} loading={ordersLoading && !orders} /></div>
+              <div className="order-6 min-w-0"><LinkedPanel product={product} editor={editor} /></div>
+              <div className="order-7 min-w-0"><HistoryPanel product={product} /></div>
+              <p className="order-8 hidden items-center justify-center gap-1.5 pt-1 text-xs text-ink-3 md:flex"><Kbd>[</Kbd><Kbd>]</Kbd> previous and next product</p>
             </div>
           </div>
 
-          <div className="mt-4"><StoneLinesCard key={slot.number} slot={slot} editor={editor} onDirty={setDirty} /></div>
-
-          <Card pad={false} className="mt-4 overflow-hidden">
-            <div className="border-b border-line px-4 pt-1">
-              <Tabs<Section> value={section} onChange={t => setQuery({ tab: t === 'versions' ? null : t })} tabs={[
-                { value: 'versions', label: 'Versions', count: slots.length, icon: <Layers /> },
-                { value: 'linked', label: 'Linked products', count: product.linkedProducts?.length ?? 0, icon: <Link2 /> },
-                { value: 'orders', label: 'Used in orders', count: usedIn.length, icon: <ClipboardList /> },
-                { value: 'runs', label: 'Manufacturing runs', count: product.manufacturingRuns?.length ?? 0, icon: <Factory /> },
-                { value: 'history', label: 'History', count: product.changelog?.length ?? 0, icon: <HistoryIcon /> },
-              ]} />
-            </div>
-            {section === 'versions' && <VersionsTable slots={slots} active={slot.number} onSelect={n => void selectVersion(n)} onDelete={n => void deleteVersion(n)} onAdd={() => setAddingVersion(true)} />}
-            {section === 'linked' && <LinkedProducts product={product} editor={editor} />}
-            {section === 'orders' && <UsedInOrders rows={usedIn} loading={ordersLoading && !orders} />}
-            {section === 'runs' && <ManufacturingRuns product={product} />}
-            {section === 'history' && <History product={product} />}
+          {/* Phone: status and look size stay within reach while scrolling. */}
+          <Card pad={false} className="no-print fixed inset-x-3 bottom-[68px] z-30 flex flex-row items-center gap-2 border-line-strong bg-raised p-1.5 shadow-lift md:hidden">
+            <StatusControl block status={product.status} onChange={setStatus} />
+            <LookSizeControl short value={product.lookSize} onChange={setLook} />
           </Card>
-
-          <p className="mt-4 hidden items-center justify-center gap-1.5 text-xs text-ink-3 md:flex">
-            <Kbd>[</Kbd><Kbd>]</Kbd> previous / next product
-          </p>
 
           {addingVersion && <AddVersionDrawer product={product} from={slot} editor={editor} onClose={() => setAddingVersion(false)} onCreated={n => { setAddingVersion(false); setDirty(false); setQuery({ v: String(n) }); }} />}
           {renaming && <RenameModal product={product} editor={editor} onClose={() => setRenaming(false)} />}

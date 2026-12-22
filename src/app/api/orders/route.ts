@@ -3,6 +3,7 @@ import connectDB from '@/lib/mongodb';
 import Order from '@/models/Order';
 import { jsonCached } from '@/lib/http';
 import { normalizeOrderProduct } from '@/lib/normalize';
+import { nextTempCode } from '@/lib/tempCode';
 
 // ── GET /api/orders ───────────────────────────────────────────────────────────
 
@@ -25,7 +26,17 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     delete body.status; delete body.closedAt;
-    if (Array.isArray(body.products)) body.products = body.products.map(normalizeOrderProduct);
+    if (Array.isArray(body.products)) {
+      // New pieces with no catalogue design get temporary T-numbers here, in line order (used by Duplicate order).
+      let next = 0;
+      for (const p of body.products as Record<string, unknown>[]) {
+        if (p.isNewProduct === true && !p.productRef && p.isVendorProduct !== true && /^T\d*$/i.test(String(p.productCode ?? 'T'))) {
+          if (!next) next = parseInt((await nextTempCode()).slice(1), 10);
+          p.productCode = `T${String(next++).padStart(4, '0')}`;
+        }
+      }
+      body.products = body.products.map(normalizeOrderProduct);
+    }
 
     if (!body.orderType || !body.customerName) {
       return NextResponse.json(

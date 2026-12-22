@@ -2,27 +2,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ClipboardList, Gem, LayoutDashboard, LogOut, Menu as MenuIcon, Moon, PackageSearch, PanelLeftClose, PanelLeftOpen, Ruler, Search, Settings, Shapes, Sun, X } from 'lucide-react';
+import { ClipboardList, Ellipsis, Gem, LayoutGrid, LogOut, Moon, PackageSearch, Plus, Ruler, Search, Settings, Shapes, Sun } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { api, clearPersistentCache, getPref, setPref, useOrders } from '@/lib/client';
 import { dueState, isOrderClosed } from '@/lib/domain';
-import { Kbd, Modal } from '@/components/ui';
+import { Kbd, Menu, Modal, type MenuItem } from '@/components/kit';
+import { Button } from '@/components/ui/button';
+import {
+  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem,
+  SidebarProvider, SidebarRail, SidebarTrigger,
+} from '@/components/ui/sidebar';
 import CommandPalette from './CommandPalette';
 import { useMounted } from './Providers';
 import { useTheme } from './theme';
 
 const NAV = [
-  { href: '/', label: 'Dashboard', Icon: LayoutDashboard, key: 'd', exact: true },
-  { href: '/orders', label: 'Orders', Icon: ClipboardList, key: 'o' },
-  { href: '/products', label: 'Products', Icon: Shapes, key: 'p' },
-  { href: '/stock-check', label: 'Stock Check', Icon: PackageSearch, key: 's' },
-  { href: '/ledger', label: 'Diamond Ledger', Icon: Gem, key: 'l' },
-  { href: '/gauge', label: 'Gauge', Icon: Ruler, key: 'g' },
+  { href: '/', label: 'Home', Icon: LayoutGrid, key: 'd', exact: true, group: 0 },
+  { href: '/orders', label: 'Orders', Icon: ClipboardList, key: 'o', group: 0 },
+  { href: '/products', label: 'Catalogue', Icon: Shapes, key: 'p', group: 0 },
+  { href: '/stock-check', label: 'Stock check', Icon: PackageSearch, key: 's', group: 1 },
+  { href: '/ledger', label: 'Ledger', Icon: Gem, key: 'l', group: 1 },
+  { href: '/gauge', label: 'Gauge', Icon: Ruler, key: 'g', group: 1 },
 ];
+const GROUPS = [null, 'Diamonds'];
+/** Shown in the phone tab bar; the rest sit behind "More". */
+const TABS = ['/', '/orders', '/products', '/ledger'];
 
 const SHORTCUTS: [string[], string][] = [
-  [['⌘', 'K'], 'Search everything / run a command'], [['/'], 'Search'],
-  [['G', 'D'], 'Dashboard'], [['G', 'O'], 'Orders'], [['G', 'P'], 'Products'], [['G', 'S'], 'Stock check'], [['G', 'L'], 'Diamond ledger'], [['G', 'G'], 'Gauge'],
+  [['⌘', 'K'], 'Search orders, products and actions'], [['/'], 'Search'],
+  [['G', 'D'], 'Home'], [['G', 'O'], 'Orders'], [['G', 'P'], 'Catalogue'], [['G', 'S'], 'Stock check'], [['G', 'L'], 'Diamond ledger'], [['G', 'G'], 'Gauge'],
   [['N', 'O'], 'New order'], [['N', 'P'], 'New product'], [['N', 'L'], 'New ledger entry'],
   [['⌘', '↵'], 'Save the open form'], [['Esc'], 'Close the open panel'], [['?'], 'This list'],
 ];
@@ -35,9 +43,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const { data: orders } = useOrders();
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
-  const [mobilePath, setMobilePath] = useState<string | null>(null); // menu is open only for the page it was opened on
-  const mobile = mobilePath === pathname;
-  const setMobile = (open: boolean) => setMobilePath(open ? pathname : null);
   const [collapsedPref, setCollapsedPref] = useState<boolean | null>(null);
   const collapsed = collapsedPref ?? (mounted ? getPref('sidebar-collapsed', false) : false);
   const pending = useRef<{ k: string; t: number } | null>(null);
@@ -70,100 +75,122 @@ export default function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [router]);
 
-  const isActive = (n: (typeof NAV)[number]) => (n.exact ? pathname === n.href : pathname.startsWith(n.href));
-  const itemCls = (active: boolean, slim: boolean) => cn('group relative flex h-9 items-center gap-3 rounded-md text-base font-medium transition-colors', slim ? 'justify-center px-0' : 'px-2.5',
-    active ? 'bg-white/[0.09] text-white' : 'text-white/55 hover:bg-white/[0.05] hover:text-white/90');
+  const isActive = (n: { href: string; exact?: boolean }) => (n.exact ? pathname === n.href : pathname.startsWith(n.href));
+  const dark = mounted && theme === 'dark';
+  const newItems: MenuItem[] = [
+    { label: 'New order', icon: <ClipboardList />, hint: 'N O', onSelect: () => router.push('/orders?new=1') },
+    { label: 'New product', icon: <Shapes />, hint: 'N P', onSelect: () => router.push('/products?new=1') },
+    { label: 'Ledger entry', icon: <Gem />, hint: 'N L', onSelect: () => router.push('/ledger?tab=new') },
+  ];
+  const moreItems: MenuItem[] = [
+    { label: 'Stock check', icon: <PackageSearch />, onSelect: () => router.push('/stock-check') },
+    { label: 'Gauge', icon: <Ruler />, onSelect: () => router.push('/gauge') },
+    { label: 'Settings', icon: <Settings />, onSelect: () => router.push('/settings') },
+    { label: dark ? 'Light theme' : 'Dark theme', icon: dark ? <Sun /> : <Moon />, onSelect: toggle, separatorBefore: true },
+    { label: 'Sign out', icon: <LogOut />, onSelect: signOut },
+  ];
 
-  const panel = (slim: boolean) => (
-    <>
-      <div className={cn('flex h-[60px] shrink-0 items-center border-b border-white/[0.07]', slim ? 'justify-center' : 'justify-between px-4')}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        {!slim && <Link href="/" aria-label="Dashboard"><img src="/prana_logo.png" alt="Prana" className="h-6 w-auto" /></Link>}
-        <button type="button" onClick={() => { setPref('sidebar-collapsed', !collapsed); setCollapsedPref(!collapsed); }} title={slim ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="hidden h-7 w-7 items-center justify-center rounded-md text-white/40 hover:bg-white/[0.06] hover:text-white md:flex">
-          {slim ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-        </button>
+  return (
+    <SidebarProvider open={!collapsed} onOpenChange={o => { setPref('sidebar-collapsed', !o); setCollapsedPref(!o); }}
+      className="h-dvh min-h-0 overflow-hidden" style={{ '--sidebar-width': '14.25rem' } as React.CSSProperties}>
+      <Sidebar collapsible="icon" className="no-print">
+        <SidebarHeader className="gap-2">
+          <div className="flex h-9 items-center justify-between pl-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:pl-0">
+            <Link href="/" aria-label="Prana, home" className="logo-mark block h-[18px] group-data-[collapsible=icon]:hidden" />
+            <SidebarTrigger className="text-muted-foreground" />
+          </div>
+          <div className="flex gap-1.5 group-data-[collapsible=icon]:flex-col">
+            <Button variant="outline" onClick={() => setPalette(true)} title="Search (⌘K)" className="min-w-0 flex-1 justify-start gap-2 bg-background px-2 font-normal text-muted-foreground group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+              <Search className="size-3.5" />
+              <span className="flex-1 truncate text-left group-data-[collapsible=icon]:hidden">Search</span>
+              <Kbd className="group-data-[collapsible=icon]:hidden">⌘K</Kbd>
+            </Button>
+            <Menu align="start" items={newItems} trigger={(_, open) => <Button size="icon" aria-label="Create" aria-expanded={open} title="Create"><Plus /></Button>} />
+          </div>
+        </SidebarHeader>
+
+        <SidebarContent>
+          {GROUPS.map((g, gi) => (
+            <SidebarGroup key={gi} className={gi > 0 ? 'pt-0' : undefined}>
+              {g && <SidebarGroupLabel>{g}</SidebarGroupLabel>}
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {NAV.filter(n => n.group === gi).map(n => {
+                    const active = isActive(n);
+                    const badge = n.href === '/orders' && mounted && counts.open > 0 ? counts : null;
+                    return (
+                      <SidebarMenuItem key={n.href}>
+                        <SidebarMenuButton asChild isActive={active} tooltip={n.label}>
+                          <Link href={n.href} aria-current={active ? 'page' : undefined}><n.Icon strokeWidth={1.75} /><span>{n.label}</span></Link>
+                        </SidebarMenuButton>
+                        {badge && (
+                          <SidebarMenuBadge className="num gap-1.5 font-normal">
+                            {badge.late > 0 && <span className="font-medium text-destructive" title={`${badge.late} overdue`}>{badge.late} late</span>}
+                            <span className="text-muted-foreground" title={`${badge.open} open orders`}>{badge.open}</span>
+                          </SidebarMenuBadge>
+                        )}
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ))}
+        </SidebarContent>
+
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild isActive={pathname.startsWith('/settings')} tooltip="Settings"><Link href="/settings"><Settings strokeWidth={1.75} /><span>Settings</span></Link></SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={toggle} tooltip={dark ? 'Light theme' : 'Dark theme'}>{dark ? <Sun strokeWidth={1.75} /> : <Moon strokeWidth={1.75} />}<span>{dark ? 'Light theme' : 'Dark theme'}</span></SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={signOut} tooltip="Sign out"><LogOut strokeWidth={1.75} /><span>Sign out</span></SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+        <SidebarRail />
+      </Sidebar>
+
+      {/* Phone: slim top bar and a tab bar at the bottom, where thumbs reach. */}
+      <div className="no-print fixed inset-x-0 top-0 z-40 flex h-12 items-center justify-between border-b bg-background/90 pr-2 pl-4 backdrop-blur-md md:hidden">
+        <Link href="/" aria-label="Prana, home" className="logo-mark block h-[18px]" />
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="icon" aria-label="Search" onClick={() => setPalette(true)}><Search /></Button>
+          <Menu align="end" items={newItems} trigger={() => <Button size="icon" aria-label="Create"><Plus /></Button>} />
+        </div>
       </div>
-
-      <div className="p-2.5">
-        <button type="button" onClick={() => setPalette(true)} title="Search (⌘K)"
-          className={cn('flex h-9 w-full items-center gap-2.5 rounded-md border border-white/[0.08] bg-white/[0.04] text-base text-white/45 transition-colors hover:border-white/15 hover:text-white/80', slim ? 'justify-center' : 'px-2.5')}>
-          <Search className="h-4 w-4 shrink-0" />
-          {!slim && <><span className="flex-1 text-left">Search…</span><span className="rounded border border-white/10 px-1 text-2xs">⌘K</span></>}
-        </button>
-      </div>
-
-      <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2.5">
-        {NAV.map(n => {
+      <nav className="no-print fixed inset-x-0 bottom-0 z-40 grid h-14 grid-cols-5 border-t bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+        {NAV.filter(n => TABS.includes(n.href)).map(n => {
           const active = isActive(n);
-          const badge = n.href === '/orders' && mounted && counts.open > 0 ? counts : null;
           return (
-            <Link key={n.href} href={n.href} title={slim ? n.label : undefined} aria-current={active ? 'page' : undefined} className={itemCls(active, slim)}>
-              {active && <span className="absolute -left-2.5 top-2 h-5 w-[3px] rounded-r bg-gold" />}
-              <n.Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
-              {!slim && <span className="flex-1">{n.label}</span>}
-              {!slim && badge && (
-                <span className="flex items-center gap-1">
-                  {badge.late > 0 && <span className="num rounded-full bg-danger/90 px-1.5 text-2xs font-semibold text-white" title={`${badge.late} overdue`}>{badge.late}</span>}
-                  <span className="num rounded-full bg-white/10 px-1.5 text-2xs text-white/70" title={`${badge.open} open orders`}>{badge.open}</span>
-                </span>
-              )}
-              {slim && badge && badge.late > 0 && <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-danger" />}
+            <Link key={n.href} href={n.href} aria-current={active ? 'page' : undefined} className={cn('relative flex flex-col items-center justify-center gap-0.5 text-2xs', active ? 'font-medium text-foreground' : 'text-muted-foreground')}>
+              <n.Icon className="size-5" strokeWidth={active ? 2 : 1.6} />{n.label}
+              {n.href === '/orders' && mounted && counts.late > 0 && <span className="absolute top-1.5 right-[calc(50%-16px)] size-1.5 rounded-full bg-destructive" />}
             </Link>
           );
         })}
+        <Menu align="end" className="h-14 w-full" items={moreItems} trigger={() => {
+          const active = ['/stock-check', '/gauge', '/settings'].some(h => pathname.startsWith(h));
+          return <button type="button" className={cn('flex h-14 w-full flex-col items-center justify-center gap-0.5 text-2xs', active ? 'font-medium text-foreground' : 'text-muted-foreground')}><Ellipsis className="size-5" strokeWidth={1.6} />More</button>;
+        }} />
       </nav>
 
-      <div className="flex flex-col gap-0.5 border-t border-white/[0.07] p-2.5">
-        <Link href="/settings" title={slim ? 'Settings' : undefined} className={itemCls(pathname.startsWith('/settings'), slim)}>
-          <Settings className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />{!slim && 'Settings'}
-        </Link>
-        <button type="button" onClick={toggle} title={slim ? 'Switch theme' : undefined} className={itemCls(false, slim)}>
-          {mounted && theme === 'dark' ? <Sun className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} /> : <Moon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />}
-          {!slim && (mounted && theme === 'dark' ? 'Light theme' : 'Dark theme')}
-        </button>
-        <button type="button" onClick={signOut} title={slim ? 'Sign out' : undefined} className={itemCls(false, slim)}>
-          <LogOut className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />{!slim && 'Sign out'}
-        </button>
-      </div>
-    </>
-  );
-
-  return (
-    <div className="flex h-dvh overflow-hidden">
-      {/* Desktop sidebar */}
-      <aside className={cn('no-print hidden shrink-0 flex-col bg-sidebar transition-[width] duration-150 md:flex', collapsed ? 'w-[60px]' : 'w-[224px]')}>{panel(collapsed)}</aside>
-
-      {/* Mobile top bar + slide-in menu */}
-      <div className="no-print fixed inset-x-0 top-0 z-40 flex h-12 items-center justify-between bg-sidebar px-3 md:hidden">
-        <button type="button" aria-label="Menu" onClick={() => setMobile(true)} className="flex h-9 w-9 items-center justify-center text-white/80"><MenuIcon className="h-5 w-5" /></button>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/prana_logo.png" alt="Prana" className="h-5 w-auto" />
-        <button type="button" aria-label="Search" onClick={() => setPalette(true)} className="flex h-9 w-9 items-center justify-center text-white/80"><Search className="h-5 w-5" /></button>
-      </div>
-      {mobile && (
-        <div className="fixed inset-0 z-50 md:hidden">
-          <div className="absolute inset-0 animate-fade-in bg-black/50" onClick={() => setMobile(false)} />
-          <aside className="absolute inset-y-0 left-0 flex w-64 flex-col bg-sidebar shadow-pop">
-            <button type="button" aria-label="Close menu" onClick={() => setMobile(false)} className="absolute right-2 top-4 z-10 flex h-8 w-8 items-center justify-center text-white/60"><X className="h-5 w-5" /></button>
-            {panel(false)}
-          </aside>
-        </div>
-      )}
-
-      <main id="main" className="min-w-0 flex-1 overflow-y-auto pt-12 md:pt-0">{mounted ? children : null}</main>
+      <main id="main" className="min-w-0 flex-1 overflow-y-auto bg-background pt-12 pb-14 md:pt-0 md:pb-0">{mounted ? children : null}</main>
 
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
       <Modal open={help} onClose={() => setHelp(false)} title="Keyboard shortcuts" width="sm">
         <ul className="space-y-2">
           {SHORTCUTS.map(([ks, label]) => (
-            <li key={label} className="flex items-center justify-between gap-4 text-base text-ink-2">
+            <li key={label} className="flex items-center justify-between gap-4 text-sm text-ink-2">
               <span>{label}</span>
-              <span className="flex shrink-0 items-center gap-1">{ks.map((k, i) => <span key={i} className="flex items-center gap-1">{i > 0 && ks[0] !== '⌘' && <span className="text-2xs text-ink-3">then</span>}<Kbd>{k}</Kbd></span>)}</span>
+              <span className="flex shrink-0 items-center gap-1">{ks.map((k, i) => <span key={i} className="flex items-center gap-1">{i > 0 && ks[0] !== '⌘' && <span className="text-2xs text-muted-foreground">then</span>}<Kbd>{k}</Kbd></span>)}</span>
             </li>
           ))}
         </ul>
       </Modal>
-    </div>
+    </SidebarProvider>
   );
 }

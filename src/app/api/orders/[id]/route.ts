@@ -32,6 +32,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
     // orderId is immutable
     delete body.orderId;
     delete body.status; delete body.closedAt;
+    if ('offBoard' in body) body.offBoard = body.offBoard === true;
 
     const updates: Record<string, unknown> = { ...body, updatedAt: new Date() };
     if (Array.isArray(body.products)) {

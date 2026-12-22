@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 import { useSWRConfig, type ScopedMutator } from 'swr';
 import { api, dropOrder as dropOrderShared, keys, setOrder as setOrderShared } from '@/lib/client';
 import { isOrderClosed, shouldBeClosed, stageMeta, type Order, type Stage } from '@/lib/domain';
-import { confirm, toast } from '@/components/ui';
+import { confirm, toast } from '@/components/kit';
 import { lineTitle } from './query';
 
 // Saves for one order run one after another, so two quick moves cannot overwrite each other.
@@ -48,7 +48,8 @@ export function makeOrderActions(mutate: ScopedMutator) {
     // Local preview only — the server works out the real status on save.
     void patchList(order._id, o => {
       const products = o.products.map((p, i) => (i === index ? { ...p, stage } : p));
-      return { ...o, products, status: shouldBeClosed(products) ? 'closed' : 'open' };
+      const closed = shouldBeClosed(products);
+      return { ...o, products, status: closed ? 'closed' : 'open', ...(closed ? {} : { offBoard: false }) };
     });
     try {
       const updated = await inOrder(order._id, () => api<Order>(`/api/orders/${order._id}/products/${index}`, { method: 'PATCH', body: { stage } }));
@@ -94,6 +95,32 @@ export function makeOrderActions(mutate: ScopedMutator) {
     }
   }
 
+  /**
+   * Take a closed order's cards off the board (or put them back). Nothing is deleted: the order stays in the list under Closed.
+   * The server puts an order back on the board by itself when it reopens.
+   */
+  async function setOffBoard(orders: Order[], offBoard: boolean, opts?: { quiet?: boolean }): Promise<void> {
+    if (!orders.length) return;
+    for (const o of orders) void patchList(o._id, x => ({ ...x, offBoard }));
+    const results = await Promise.allSettled(orders.map(o => inOrder(o._id, () => api<Order>(`/api/orders/${o._id}`, { method: 'PATCH', body: { offBoard } }))));
+    const saved: Order[] = [];
+    results.forEach((r, i) => { if (r.status === 'fulfilled') { setOrder(r.value); saved.push(r.value); } else { putBack(orders[i]); toast.error(r.reason); } });
+    if (!saved.length || opts?.quiet) return;
+    const what = saved.length === 1 ? saved[0].orderId : `${saved.length} closed orders`;
+    if (offBoard) toast.success(`${what} cleared from the board`, { label: 'Undo', onClick: () => void setOffBoard(saved, false) });
+    else toast.info(`${what} back on the board`);
+  }
+  /** "Clear all" on the Order Received column: asks first, because it takes several orders off at once. */
+  async function clearBoard(orders: Order[]): Promise<void> {
+    if (!orders.length) return;
+    const ok = await confirm({
+      title: orders.length === 1 ? `Clear ${orders[0].orderId} from the board?` : `Clear ${orders.length} closed orders from the board?`,
+      message: 'Their cards leave the Order Received column. Nothing is deleted: the orders stay in the orders list under Closed.',
+      confirmLabel: 'Clear all',
+    });
+    if (ok) await setOffBoard(orders, true);
+  }
+
   /** Copy an order: same customer and products, production restarted at CAD, no follow-ups, no delivery date. */
   async function duplicateOrder(order: Order): Promise<Order | null> {
     const lines = order.products.filter(p => !p.isCancelled);
@@ -107,7 +134,8 @@ export function makeOrderActions(mutate: ScopedMutator) {
       const created = await api<Order>('/api/orders', { method: 'POST', body: {
         orderType: order.orderType, customerName: order.customerName, phoneNumber: order.phoneNumber || undefined,
         goldRate: order.goldRate, targetBudget: order.targetBudget ?? undefined, isUrgent: order.isUrgent, remarks: order.remarks || undefined,
-        products: lines.map(p => ({ ...p, stage: 'cad', vendorFollowUps: [] })),
+        // A piece with no catalogue design yet (temporary T-number) gets a fresh number from the server, in place.
+        products: lines.map(p => ({ ...p, stage: 'cad', vendorFollowUps: [], ...(p.isNewProduct && !p.productRef && !p.isVendorProduct ? { productCode: 'T' } : {}) })),
       } });
       setOrder(created);
       return created;
@@ -136,7 +164,7 @@ export function makeOrderActions(mutate: ScopedMutator) {
     }
   }
 
-  return { setOrder, dropOrder, moveLine, removeLine, setUrgent, duplicateOrder, deleteOrder };
+  return { setOrder, dropOrder, moveLine, removeLine, setUrgent, setOffBoard, clearBoard, duplicateOrder, deleteOrder };
 }
 
 export type OrderActions = ReturnType<typeof makeOrderActions>;

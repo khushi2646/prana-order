@@ -59,6 +59,8 @@ export interface Order {
   /** 'closed' is set automatically once every (non-cancelled) product is Order Received. Missing on old records = work it out. */
   status?: 'open' | 'closed';
   closedAt?: string | null;
+  /** Closed orders stay in the board's Order Received column until cleared by hand; this marks one that has been cleared. */
+  offBoard?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -295,6 +297,8 @@ export function designNum(designNumber?: string | null): number {
   const m = (designNumber || '').match(/P(\d+)\s*$/i) || (designNumber || '').match(/(\d+)\D*$/);
   return m ? parseInt(m[1], 10) : -1;
 }
+/** Temporary number for a piece that is being made on an order before it has a catalogue design (T0001, T0002…). Never a P-number. */
+export const isTempCode = (code?: string | null) => /^T\d+$/i.test((code || '').trim());
 export const productTitle = (p: OrderProduct) => (p.isVendorProduct ? p.vendorDesignCode || 'Vendor piece' : p.productCode);
 
 export interface Customer { name: string; phone: string; orders: number; lastOrderAt: string }

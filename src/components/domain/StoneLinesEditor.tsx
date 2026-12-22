@@ -4,7 +4,7 @@ import { Copy, Plus, Trash2 } from 'lucide-react';
 import { useGauge } from '@/lib/client';
 import { STONE_TYPES } from '@/lib/catalog';
 import { canonSize, fmtCt, fmtINR, lookupGaugeBySize, type StoneLine } from '@/lib/domain';
-import { Button, IconButton, Input, Select } from '@/components/ui';
+import { Button, IconButton, Input, Select } from '@/components/kit';
 import { ColourInput, ShapeInput, StoneSizeInput } from './inputs';
 
 const DIAMOND = new Set(['Diamond', 'Colored Diamond']);

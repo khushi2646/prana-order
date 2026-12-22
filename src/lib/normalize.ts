@@ -34,5 +34,5 @@ export function normalizeLedgerEntry<T extends Record<string, unknown>>(e: T): T
 /** Auto-close: the status an order must have for its current products. */
 export function closeFields(products: { stage?: string; isCancelled?: boolean }[], current?: { status?: string; closedAt?: Date | null }) {
   const closed = shouldBeClosed(products);
-  return { status: closed ? 'closed' as const : 'open' as const, closedAt: closed ? (current?.status === 'closed' && current.closedAt ? current.closedAt : new Date()) : null };
+  return { status: closed ? 'closed' as const : 'open' as const, closedAt: closed ? (current?.status === 'closed' && current.closedAt ? current.closedAt : new Date()) : null, ...(closed ? {} : { offBoard: false }) };
 }

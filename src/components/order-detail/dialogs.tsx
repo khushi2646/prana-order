@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { Copy, MessageCircle, Printer } from 'lucide-react';
 import { waLink, type Order, type OrderProduct } from '@/lib/domain';
-import { Badge, Button, Checkbox, Modal, Textarea, toast } from '@/components/ui';
+import { Badge, Button, Checkbox, Modal, Textarea, toast } from '@/components/kit';
 import { StageBadge } from '@/components/domain';
 import { clip, statusMessage } from './lib';
 
@@ -20,7 +20,7 @@ function PrintForm({ order, titleOf, onClose }: { order: Order; titleOf: (p: Ord
   const go = () => { window.open(printHref(order, [...picked].sort((a, b) => a - b)), '_blank'); onClose(); };
   return (
     <Modal open onClose={onClose} title="Print summary" width="md"
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" autoFocus disabled={!picked.length} icon={<Printer className="h-4 w-4" />} onClick={go}>Open summary</Button></>}>
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" autoFocus disabled={!picked.length} icon={<Printer className="h-3.5 w-3.5" />} onClick={go}>Open summary</Button></>}>
       <div className="mb-2 flex items-center justify-between">
         <p className="text-sm text-ink-3">Choose the products to include.</p>
         <Button size="sm" variant="ghost" onClick={() => setPicked(all ? [] : order.products.map((_, i) => i))}>{all ? 'Clear all' : 'Select all'}</Button>
@@ -51,8 +51,8 @@ function ShareForm({ order, titleOf, onClose }: { order: Order; titleOf: (p: Ord
     <Modal open onClose={onClose} title="Status for the customer" width="md"
       footer={<>
         <Button onClick={onClose}>Close</Button>
-        <Button variant={wa ? 'secondary' : 'primary'} icon={<Copy className="h-4 w-4" />} onClick={copy}>Copy message</Button>
-        {wa && <a href={wa} target="_blank" rel="noreferrer" onClick={onClose} className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-brand px-3.5 text-base font-medium text-brand-on shadow-xs transition-colors hover:bg-brand-strong"><MessageCircle className="h-4 w-4" />Open WhatsApp</a>}
+        <Button variant={wa ? 'secondary' : 'primary'} icon={<Copy className="h-3.5 w-3.5" />} onClick={copy}>Copy message</Button>
+        {wa && <a href={wa} target="_blank" rel="noreferrer" onClick={onClose} className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-brand px-3 text-sm font-medium text-brand-on transition-colors hover:bg-brand-strong"><MessageCircle className="h-3.5 w-3.5" />Open WhatsApp</a>}
       </>}>
       <Textarea autoFocus rows={Math.min(14, text.split('\n').length + 2)} value={text} onChange={e => setText(e.target.value)} aria-label="Message" />
       <p className="mt-2 text-xs text-ink-3">{wa ? `Opens a chat with ${order.phoneNumber} with this message filled in. Edit it first if you like.` : 'This order has no phone number, so copy the message and send it yourself.'}</p>

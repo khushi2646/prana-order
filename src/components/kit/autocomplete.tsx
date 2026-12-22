@@ -2,13 +2,16 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/cn';
+import { Input as UiInput } from '@/components/ui/input';
 import { Popover } from './overlay';
 import { CTL } from './core';
 
 export interface ComboOption { value: string; label?: string; hint?: ReactNode; keywords?: string }
 
 /**
- * Text input with a filtered suggestion list (type-ahead). Keyboard: ↑ ↓ Enter Esc, Tab accepts the highlighted row.
+ * Text input with a filtered suggestion list (type-ahead): a shadcn Input with a Popover list.
+ * (shadcn's own Combobox picks from a closed list; this one also keeps free text, which stone sizes, refs and names need.)
+ * Keyboard: ↑ ↓ Enter Esc, Tab accepts the highlighted row.
  * - `allowCustom` (default true): whatever is typed is kept as the value. Set false to force a choice from the list.
  * - `onCreate`: shows an "Add …" row when the typed text is not in the list.
  * - `onPick`: called with the full option when one is chosen (use it to auto-fill sibling fields).
@@ -54,9 +57,9 @@ export function Combobox({ value, onChange, options, placeholder, size = 'md', a
 
   return (
     <div className={cn('relative', className)}>
-      <input ref={inputRef} id={id} value={text} placeholder={placeholder} autoFocus={autoFocus} disabled={disabled} autoComplete="off" spellCheck={false} inputMode={inputMode}
+      <UiInput ref={inputRef} id={id} value={text} placeholder={placeholder} autoFocus={autoFocus} disabled={disabled} autoComplete="off" spellCheck={false} inputMode={inputMode}
         role="combobox" aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
-        className={cn('control pr-7', CTL[size], invalid && 'control-invalid')}
+        aria-invalid={invalid || undefined} className={cn('pr-7', CTL[size])}
         onFocus={e => { reset(); setOpen(true); e.currentTarget.select(); }}
         onClick={() => setOpen(true)}
         onChange={e => { const v = transform ? transform(e.target.value) : e.target.value; reset(); setQuery(v); setOpen(true); if (allowCustom) onChange(v); }}
@@ -69,24 +72,24 @@ export function Combobox({ value, onChange, options, placeholder, size = 'md', a
           else if (e.key === 'Tab' && open && query != null && filtered.length && hi < filtered.length && !allowCustom) pick(filtered[hi]);
           else if (e.key === 'Escape' && open) { e.stopPropagation(); close(); }
         }} />
-      <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
-      <Popover anchor={inputRef} open={open && !disabled && (rows > 0 || !!emptyText)} onClose={close} matchWidth className="!min-w-[160px]">
-        <div ref={listRef} id={listId} role="listbox" className="max-h-64 overflow-y-auto py-1" onMouseDown={e => e.preventDefault()}>
+      <ChevronDown className="pointer-events-none absolute top-1/2 right-2 size-4 -translate-y-1/2 text-muted-foreground" />
+      <Popover anchor={inputRef} open={open && !disabled && (rows > 0 || !!emptyText)} onClose={close} matchWidth className="min-w-40">
+        <div ref={listRef} id={listId} role="listbox" className="max-h-64 overflow-y-auto p-1" onMouseDown={e => e.preventDefault()}>
           {filtered.map((o, i) => (
             <button key={o.value + i} type="button" data-i={i} onMouseEnter={() => setHi(i)} onClick={() => pick(o)}
-              className={cn('flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-base', i === hi ? 'bg-sunken' : '')}>
-              <span className="min-w-0 flex-1 truncate text-ink">{o.label ?? o.value}</span>
+              className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm', i === hi && 'bg-accent text-accent-foreground')}>
+              <span className="min-w-0 flex-1 truncate">{o.label ?? o.value}</span>
               {o.hint && <span className="shrink-0 text-xs text-ink-3">{o.hint}</span>}
-              {o.value === value && <Check className="h-3.5 w-3.5 shrink-0 text-brand" />}
+              {o.value === value && <Check className="size-3.5 shrink-0" />}
             </button>
           ))}
           {canCreate && (
             <button type="button" data-i={filtered.length} onMouseEnter={() => setHi(filtered.length)} onClick={() => void create()}
-              className={cn('flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-base text-brand', hi === filtered.length ? 'bg-sunken' : '')}>
+              className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm font-medium', hi === filtered.length && 'bg-accent')}>
               <Plus className="h-3.5 w-3.5" /> Add “{transform ? transform(typed) : typed}”
             </button>
           )}
-          {rows === 0 && emptyText && <p className="px-2.5 py-2 text-sm text-ink-3">{emptyText}</p>}
+          {rows === 0 && emptyText && <p className="px-2 py-2 text-sm text-muted-foreground">{emptyText}</p>}
         </div>
       </Popover>
     </div>

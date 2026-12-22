@@ -44,3 +44,44 @@ export function parseLookup(text: string, shapes: string[]): { shape: string; si
   if (!shape) return null;
   return { shape, size: canonSize(shape, m[2] != null ? `${m[1]}X${m[2]}` : m[1]), known: shapes.includes(shape) };
 }
+
+export const titleCase = (s: string) => s.toLowerCase().replace(/(^|[\s-])[a-z]/g, c => c.toUpperCase());
+export const areaOf = (e: Pick<GaugeEntry, 'L' | 'W'>) => (e.W != null ? e.L * e.W : e.L * e.L);
+export const bySize = (a: GaugeEntry, b: GaugeEntry) => a.L - b.L || (a.W ?? 0) - (b.W ?? 0);
+/** What the pieces in stock are worth at the average rate: pieces x price per stone. Null when there is no rate or no stock. */
+export const stockValue = (e: Pick<GaugeEntry, 'caratPerStone' | 'avgRatePerCt'>, s?: StockSum) => {
+  const price = stonePrice(e.caratPerStone, e.avgRatePerCt);
+  return price != null && s && s.pcs > 0 ? price * s.pcs : null;
+};
+/** Short money for headline figures: ₹4.2 L, ₹1.3 Cr. */
+export const fmtMoneyShort = (v: number) => (v >= 1e7 ? `₹${(v / 1e7).toFixed(2)} Cr` : v >= 1e5 ? `₹${(v / 1e5).toFixed(2)} L` : fmtINR(v));
+
+/**
+ * Round weights must rise with the diameter. Where one does not, point at the entry that is out of line
+ * with its neighbours (usually a typing slip), so it can be checked. Returns entry id -> a plain sentence.
+ */
+export function oddRoundWeights(entries: GaugeEntry[]): Map<string, string> {
+  const r = entries.filter(e => e.type === 'ROUND').sort(bySize), out = new Map<string, string>();
+  const say = (e: GaugeEntry) => `${sizeOf(e)} is ${fmtCarat(e.caratPerStone)} ct`;
+  for (let i = 1; i < r.length; i++) {
+    if (r[i].caratPerStone >= r[i - 1].caratPerStone) continue;
+    // A dip (this one is too light) unless the next size also sits below the previous one, which makes the previous one a spike.
+    const spike = i + 1 < r.length && r[i + 1].caratPerStone < r[i - 1].caratPerStone && (i < 2 || r[i].caratPerStone >= r[i - 2].caratPerStone);
+    const bad = spike ? i - 1 : i;
+    const near = [r[bad - 1], r[bad + 1]].filter(Boolean).map(say).join(' and ');
+    out.set(r[bad]._id, `${spike ? 'Heavier' : 'Lighter'} than the sizes around it (${near}). Worth checking.`);
+  }
+  return out;
+}
+
+/** Sizes that have stones in the ledger but no gauge entry, so they cannot be weighed or priced. */
+export function missingFromGauge(entries: GaugeEntry[], stockList: StockGroup[]): { shape: string; size: string; pcs: number }[] {
+  const have = new Set(entries.map(keyOf)), out = new Map<string, { shape: string; size: string; pcs: number }>();
+  for (const g of stockList) {
+    const k = entryKey(g.shape, g.size);
+    if (have.has(k) || !up(g.shape)) continue;
+    const row = out.get(k) ?? { shape: up(g.shape), size: canonSize(up(g.shape), g.size), pcs: 0 };
+    row.pcs += g.netPcs; out.set(k, row);
+  }
+  return [...out.values()].filter(r => r.pcs > 0).sort((a, b) => a.shape.localeCompare(b.shape) || (parseFloat(a.size) - parseFloat(b.size)));
+}

@@ -1,7 +1,7 @@
 'use client';
 import { AlertCircle, CalendarClock, CheckCircle2 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { Badge } from '@/components/ui';
+import { Badge } from '@/components/kit';
 import { STATUS_TONE, daysFromToday, fmtDateShort, isOrderClosed, stageMeta, type Order } from '@/lib/domain';
 
 export function StageBadge({ stage, short = true, className }: { stage?: string; short?: boolean; className?: string }) {

@@ -31,14 +31,19 @@ export const NECKLACE_SIZES = [
 
 /** Tennis and other loose bracelets are sized in inches: 5.00 to 8.50 in steps of 0.25. */
 export const BRACELET_INCH_SIZES = Array.from({ length: 15 }, (_, i) => `${(5 + i * 0.25).toFixed(2)}"`);
-/** Rigid bracelet styles that keep the bangle (aana) size list. Every other bracelet style uses inches. */
-export const RIGID_BRACELET_STYLES = ['Bangle', 'Kada', 'Oval Fancy', 'Solitaire Oval', 'Daily Oval'];
+/**
+ * Bracelets are either stiff or loose (Prana team, Dec 2026). Loose ones — tennis, chain and the like — are sized in inches,
+ * 5.00" upwards in steps of 0.25". Stiff ones (bangle, kada, ovals, cuffs and anything else) keep the bangle (aana) list.
+ * Matched on words in the style name, so "Tennis" and "Tennis Bracelet" are treated alike.
+ */
+export const LOOSE_BRACELET_WORDS = ['tennis', 'chain', 'single line', 'station', 'loose'];
+export const isLooseBracelet = (style?: string | null) => { const s = (style || '').toLowerCase(); return LOOSE_BRACELET_WORDS.some(w => s.includes(w)); };
 
 export type SizeType = 'ring' | 'bangle' | 'bracelet-inch' | 'necklace' | 'free';
 export function getSizeType(category?: string | null, style?: string | null): SizeType {
   if (category === 'Ring') return 'ring';
   if (category === 'Bangle') return 'bangle';
-  if (category === 'Bracelet') return !style || RIGID_BRACELET_STYLES.includes(style) ? 'bangle' : 'bracelet-inch';
+  if (category === 'Bracelet') return isLooseBracelet(style) ? 'bracelet-inch' : 'bangle';
   if (category === 'Necklace' || category === 'Necklace Earrings' || category === 'Chain Pendant') return 'necklace';
   return 'free';
 }

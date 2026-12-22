@@ -3,8 +3,8 @@
 // then goes to the server one at a time, in order. If a save fails the cache is re-read and a toast explains why.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, keys, mutate, patchProductLite, refresh, setProduct } from '@/lib/client';
-import { fmtCt, type GoldWeights, type Product, type ProductLite, type ProductVersion, type StoneLine } from '@/lib/domain';
-import { toast } from '@/components/ui';
+import { canonSize, lookupGaugeBySize, stockKey, type GaugeEntry, type GaugeHit, type GoldWeights, type Product, type ProductLite, type ProductVersion, type StockGroup, type StoneLine } from '@/lib/domain';
+import { toast } from '@/components/kit';
 
 type Nullable<T> = { [K in keyof T]?: T[K] | null };
 export type ProductPatch = Nullable<Omit<Product, '_id' | 'changelog' | 'versions' | 'manufacturingRuns' | 'linkedProducts' | 'createdAt' | 'updatedAt'>>;
@@ -103,14 +103,48 @@ export const GOLD_KEYS = [['nineKt', '9kt'], ['fourteenKt', '14kt'], ['eighteenK
 export function goldText(gw?: GoldWeights | null): string {
   return GOLD_KEYS.filter(([k]) => gw?.[k] != null).map(([k, label]) => `${label} ${+(gw![k] as number).toFixed(3)} g`).join(' · ');
 }
-/** One-line summary used on the version tabs: "0.52 ct dia · 14kt 3.2 g · 2.5 aana". */
-export function slotSummary(s: Slot): string {
-  const t = lineTotals(s.stoneLines);
-  const parts: string[] = [];
-  if (t.dP > 0 || t.dW > 0) parts.push(t.dW > 0 ? `${fmtCt(t.dW)} dia` : `${t.dP} dia pcs`);
-  if (t.cP > 0 || t.cW > 0) parts.push(t.cW > 0 ? `${fmtCt(t.cW)} colour` : `${t.cP} colour pcs`);
-  const g = goldText(s.goldWeights);
-  if (g) parts.push(g);
-  if (s.size && s.size.length <= 12) parts.push(`size ${s.size}`);
-  return parts.join(' · ') || 'No details yet';
+
+// ── Stone maths: gauge weight, gauge rate and ledger stock for each line ──────
+
+export const isDiamond = (l: Pick<StoneLine, 'stoneType'>) => DIAMOND.has(l.stoneType ?? '');
+
+export interface LineMath {
+  hit: GaugeHit | null;
+  /** carat per stone from the gauge */
+  each: number | null;
+  /** rupees per carat from the gauge; diamonds only (the gauge holds diamond rates) */
+  rate: number | null;
+  /** weight on the line × rate */
+  value: number | null;
+  /** what the ledger holds for this shape + size + colour */
+  stock: StockGroup | undefined;
+}
+export function lineMath(l: StoneLine, gauge: GaugeEntry[] | undefined, stock: Map<string, StockGroup>): LineMath {
+  const hit = l.shape && l.size ? lookupGaugeBySize(gauge, l.shape, l.size) : null;
+  const rate = isDiamond(l) && hit?.avgRatePerCt != null ? hit.avgRatePerCt : null;
+  const value = rate != null && (l.totalWeight ?? 0) > 0 ? (l.totalWeight as number) * rate : null;
+  return { hit, each: hit?.caratPerStone ?? null, rate, value, stock: l.shape && l.size ? stock.get(stockKey(l.shape, l.size, l.colour)) : undefined };
+}
+
+/** Estimated diamond cost at gauge rates, and how many diamond lines could not be priced (no rate or no weight). */
+export function diamondCost(lines: StoneLine[], gauge: GaugeEntry[] | undefined) {
+  let cost = 0, unpriced = 0, diamonds = 0;
+  for (const l of lines) {
+    if (!isDiamond(l)) continue;
+    diamonds++;
+    const rate = l.shape && l.size ? lookupGaugeBySize(gauge, l.shape, l.size)?.avgRatePerCt : null;
+    if (rate != null && (l.totalWeight ?? 0) > 0) cost += (l.totalWeight as number) * rate; else unpriced++;
+  }
+  return { cost, unpriced, diamonds };
+}
+
+const stoneSig = (lines: StoneLine[] = []) => JSON.stringify(lines.map(l => [l.stoneType ?? '', (l.shape ?? '').toUpperCase(), canonSize(l.shape, l.size), (l.colour ?? '').toUpperCase(), l.count ?? null, l.totalWeight ?? null]));
+/** What a version changes compared with V1, as short words for its tab: ["size", "18kt", "stones"]. */
+export function slotDiff(base: Slot, s: Slot): string[] {
+  const out: string[] = [];
+  if ((s.size ?? '') !== (base.size ?? '')) out.push('size');
+  for (const [k, label] of GOLD_KEYS) if ((s.goldWeights?.[k] ?? null) !== (base.goldWeights?.[k] ?? null)) out.push(label);
+  if (stoneSig(s.stoneLines) !== stoneSig(base.stoneLines)) out.push('stones');
+  if ((s.rhodiumInstruction ?? '') !== (base.rhodiumInstruction ?? '')) out.push('rhodium');
+  return out;
 }

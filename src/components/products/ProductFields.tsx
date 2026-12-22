@@ -1,16 +1,19 @@
 'use client';
 // The "new catalogue product" form: state + rules (useProductEditor) and the fields themselves (ProductFields).
 // Shared by the Add Product drawer and the full-page /products/new form.
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { api, getPref, setPref, setProduct, useCategoryStyles, useProducts } from '@/lib/client';
 import { CATEGORIES, CATEGORY_MAP, PRODUCT_STATUSES, buildQueueCode, prefixDesignNumber, sizeOptions } from '@/lib/catalog';
-import { LOOK_SIZES, designNum, type LookSize, type Product, type ProductLite, type StoneLine } from '@/lib/domain';
-import { Card, Chip, Combobox, Field, Input, Segmented, Select, Spinner, Textarea } from '@/components/ui';
-import { ImageField, ProductSizeInput, StoneLinesEditor, cleanStoneLines } from '@/components/domain';
+import { LOOK_SIZES, designNum, isTempCode, type LookSize, type Product, type ProductLite, type StoneLine } from '@/lib/domain';
+import { Button, Chip, Combobox, Field, Input, Segmented, Select, Spinner, Textarea } from '@/components/kit';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { ImageField, ProductSizeInput, StoneLinesEditor, cleanStoneLines, stoneTotals } from '@/components/domain';
 
 // ── Draft ─────────────────────────────────────────────────────────────────────
 
@@ -59,7 +62,7 @@ function carrySize(size: string, from: { category: string; style: string }, to: 
 /**
  * Form state for a new product.
  * - The design number fills itself in with the next free number and follows the category prefix until it is typed over.
- * - `lockedNumber` (legacy "from order" mode): the number comes from the order line and cannot be typed, only prefixed.
+ * - `lockedNumber` (legacy "from order" mode): the number comes from the order line and is used exactly as written (no typing, no category prefix).
  */
 export function useProductEditor({ initial, lockedNumber }: { initial?: Partial<ProductDraft>; lockedNumber?: string } = {}) {
   const { data: products, byCode } = useProducts();
@@ -83,7 +86,8 @@ export function useProductEditor({ initial, lockedNumber }: { initial?: Partial<
   const styleCode = styleCodeOf(draft.category, draft.style);
   const base = lockedNumber ?? next.data?.nextNumber ?? '';
   const numberLoading = !lockedNumber && typed == null && !next.data && !next.error;
-  const designNumber = (typed ?? (base ? prefixDesignNumber(base, categoryCode) : '')).trim();
+  // A number taken from an order line is used exactly as written: no category prefix is added to it.
+  const designNumber = (lockedNumber ?? typed ?? (base ? prefixDesignNumber(base, categoryCode) : '')).trim();
   const queueCode = buildQueueCode(designNumber, categoryCode, styleCode);
 
   const duplicate = designNumber ? byCode.get(designNumber) : undefined;
@@ -115,7 +119,10 @@ export function useProductEditor({ initial, lockedNumber }: { initial?: Partial<
   const setNumber = (v: string) => { setDirty(true); setTyped(v.toUpperCase()); };
   const resetNumber = () => setTyped(null);
 
+  /** T-numbers are placeholders used on orders; a catalogue design always has a real number. */
+  const tempNumber = isTempCode(designNumber) || isTempCode(designNumber.replace(/^[A-Z]{3}-/i, ''));
   const problem = !designNumber ? (numberLoading ? 'Getting the next design number…' : 'Enter a design number.')
+    : tempNumber ? `${designNumber} is a temporary order number. Give the design a real design number.`
     : duplicate ? `${designNumber} already exists in the catalogue.` : null;
 
   /** Saves the product, puts it in the cache and remembers the category / status for next time. Throws on failure. */
@@ -152,137 +159,175 @@ export function useProductEditor({ initial, lockedNumber }: { initial?: Partial<
   return {
     draft, set, setCategory, setStyle, setSize, setNumber, resetNumber, save, startAnother,
     designNumber, categoryCode, styleCode, queueCode, numberLoading, numberError: !lockedNumber && typed == null && !!next.error,
-    numberTyped: typed != null, locked: !!lockedNumber, duplicate, sameNumber, problem, dirty, saving, sizeNote, touched,
-    tags: tagMap[draft.category] ?? [],
+    numberTyped: typed != null, locked: !!lockedNumber, duplicate, sameNumber, tempNumber, problem, dirty, saving, sizeNote, touched,
+    tags: tagMap[draft.category] ?? [], round,
   };
 }
 export type ProductEditor = ReturnType<typeof useProductEditor>;
 
 // ── Fields ────────────────────────────────────────────────────────────────────
 
-/** Label + content for groups of buttons / composite fields (a wrapping <label> would hijack their clicks). */
-function Group({ label, hint, children, className }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <div className={className}>
-      <span className="label">{label}</span>
-      {children}
-      {hint && <span className="mt-1 block text-xs text-ink-3">{hint}</span>}
-    </div>
-  );
-}
-
-function CodeCell({ label, value, wide }: { label: string; value: string; wide?: boolean }) {
-  return (
-    <div className={cn('min-w-0', wide && 'col-span-2 sm:col-span-1')}>
-      <p className="eyebrow">{label}</p>
-      <p className={cn('code mt-0.5 truncate text-base', value ? 'text-ink' : 'text-ink-3')} title={value || undefined}>{value || '—'}</p>
-    </div>
-  );
-}
-
-const LOOK_OPTIONS: { value: LookSize | ''; label: string }[] = [{ value: '', label: 'Not set' }, ...LOOK_SIZES.map(v => ({ value: v, label: v }))];
+// The toggle group has no item for an empty value, so "Not set" travels as 'none'.
+const LOOK_OPTIONS: { value: LookSize | 'none'; label: string }[] = [{ value: 'none', label: 'Not set' }, ...LOOK_SIZES.map(v => ({ value: v, label: v }))];
 const DISTINCT_OPTIONS = ['1', '2', '3', '4', '5'].map(v => ({ value: v, label: v }));
+const GOLD = [['9kt', 'nineKt'], ['14kt', 'fourteenKt'], ['18kt', 'eighteenKt']] as const;
 
-export function ProductFields({ editor: ed, layout = 'drawer', autoFocus = true }: { editor: ProductEditor; layout?: 'drawer' | 'page'; autoFocus?: boolean }) {
+function Code({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="flex min-w-0 items-baseline gap-1.5">
+      <span className="shrink-0 text-xs text-ink-3">{label}</span>
+      <span className={cn('code truncate text-sm', value ? 'font-medium text-ink' : 'text-ink-3')} title={value || undefined}>{value || '—'}</span>
+    </span>
+  );
+}
+
+/**
+ * The form itself, in the order people fill it from a CAD sheet: what it is, its size, gold, then the stone table.
+ * On wide screens the pictures sit in a second column that stays in view while the left side is filled in.
+ * `layout="page"` draws each part as a panel; `layout="drawer"` separates them with hairlines.
+ * Keys: Enter or ⌘↵ saves (the surrounding form does that); ⌘⇧↵ calls `onSaveAnother`.
+ */
+export function ProductFields({ editor: ed, layout = 'drawer', autoFocus = true, onSaveAnother }: { editor: ProductEditor; layout?: 'drawer' | 'page'; autoFocus?: boolean; onSaveAnother?: () => void }) {
   const d = ed.draft;
+  const page = layout === 'page';
   const styleOptions = useMemo(() => (CATEGORY_MAP[d.category]?.styles ?? []).map(s => ({ value: s.label, hint: s.code })), [d.category]);
+  const totals = useMemo(() => stoneTotals(d.stoneLines), [d.stoneLines]);
+
+  // After "Save and add another" the form starts again from the top, with the cursor back in the first field.
+  const root = useRef<HTMLDivElement>(null);
+  const category = useRef<HTMLSelectElement>(null);
+  const round = useRef(ed.round);
+  useEffect(() => {
+    if (round.current === ed.round) return;
+    round.current = ed.round;
+    root.current?.scrollIntoView({ block: 'start' });
+    category.current?.focus({ preventScroll: true });
+  }, [ed.round]);
+
   // The reset link sits after the input on purpose: inside a <label>, a button placed before it would become the labelled control.
   const useNext = ed.numberTyped && !ed.locked
-    ? <button type="button" onClick={ed.resetNumber} className="ml-1 inline-flex items-center gap-1 font-medium text-brand hover:underline"><RotateCcw className="h-3 w-3" />Use next number</button> : null;
+    ? <Button variant="ghost" size="xs" onClick={ed.resetNumber} icon={<RotateCcw className="size-3" />} className="ml-1 h-5 px-1 text-foreground">Use next number</Button> : null;
   const numberError = ed.duplicate
     ? <>{ed.designNumber} already exists in the catalogue. <Link href={`/products/${ed.duplicate._id}`} className="font-medium underline underline-offset-2">Open it</Link>{useNext}</>
+    : ed.tempNumber ? <>{ed.designNumber} is a temporary order number, not a design number.{useNext}</>
     : ed.touched && !ed.designNumber && !ed.numberLoading ? <>Enter a design number.{useNext}</> : null;
   const numberHint = ed.sameNumber ? <><span className="text-warn">Number {designNum(ed.designNumber)} is already used by {ed.sameNumber.designNumber}.</span>{useNext}</>
-    : ed.locked ? 'Taken from the order line. Choosing a category adds its prefix.'
+    : ed.locked ? 'Taken from the order line, so it cannot be changed here.'
     : ed.numberError ? 'Could not get the next number. Type one in.'
     : ed.numberTyped ? <>Typed by hand.{useNext}</> : 'Next free number. Choosing a category adds its prefix.';
 
-  const section = ({ title, children }: { title: string; children: ReactNode }) => layout === 'page'
-    ? <Card><h2 className="mb-3 text-md font-semibold text-ink">{title}</h2><div className="space-y-3.5">{children}</div></Card>
-    : <section className="border-t border-line pt-4 first:border-t-0 first:pt-0"><h3 className="eyebrow mb-3">{title}</h3><div className="space-y-3.5">{children}</div></section>;
+  const section = (title: string, children: ReactNode, note?: ReactNode) => page
+    ? (
+      <Card className="gap-0 overflow-visible rounded-lg border py-0 shadow-none ring-0">
+        <CardHeader className="flex h-11 items-center justify-between gap-3 border-b px-4 [.border-b]:pb-0">
+          <CardTitle className="text-sm font-semibold">{title}</CardTitle>{note && <span className="num truncate text-xs text-muted-foreground">{note}</span>}
+        </CardHeader>
+        <CardContent className="space-y-3.5 p-4">{children}</CardContent>
+      </Card>
+    ) : (
+      <section>
+        <div className="mb-3 flex items-baseline justify-between gap-3"><h3 className="text-sm font-semibold text-ink">{title}</h3>{note && <span className="num truncate text-xs text-ink-3">{note}</span>}</div>
+        <div className="space-y-3.5">{children}</div>
+      </section>
+    );
+  const gap = page ? 'space-y-4' : 'space-y-6';
+  // The page has a sidebar next to it, so it needs a wider screen than the drawer before two columns fit.
+  const columns = page ? 'xl:grid-cols-[minmax(0,1fr)_360px] gap-4' : 'lg:grid-cols-[minmax(0,1fr)_320px] gap-x-6 gap-y-6';
 
   return (
-    <div className={layout === 'page' ? 'space-y-4' : 'space-y-5'}
-      // Enter inside a type-ahead box or the stone table must never save the whole form by accident (⌘↵ and the button do).
+    <div ref={root} className={cn('scroll-mt-24', gap)}
       onKeyDown={e => {
         const el = e.target as HTMLElement;
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.shiftKey && onSaveAnother) { e.preventDefault(); e.stopPropagation(); onSaveAnother(); return; }
+        // Enter inside a type-ahead box or the stone table must never save the whole form by accident (⌘↵ and the button do).
         if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && el.tagName === 'INPUT' && (el.getAttribute('role') === 'combobox' || el.closest('table'))) e.preventDefault();
       }}>
-      {section({ title: 'Identity', children: <>
-        <Field label="Design number" required error={numberError} hint={numberHint}>
-          <Input className="code" value={ed.designNumber} readOnly={ed.locked} invalid={!!numberError} spellCheck={false} autoComplete="off"
-            placeholder={ed.numberLoading ? 'Getting the next number…' : 'e.g. RNG-P0321'} suffix={ed.numberLoading ? <Spinner /> : undefined}
-            onChange={e => ed.setNumber(e.target.value)} />
-        </Field>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Category">
-            <Select autoFocus={autoFocus} value={d.category} onChange={e => ed.setCategory(e.target.value)} placeholder="Select category…"
-              options={CATEGORIES.map(c => ({ value: c, label: `${c} (${CATEGORY_MAP[c].code})` }))} />
-          </Field>
-          <Field label="Style" hint={d.category ? undefined : 'Choose a category first.'}>
-            <Combobox value={d.style} onChange={ed.setStyle} options={styleOptions} allowCustom={false} disabled={!d.category} placeholder="Select style…" emptyText="No style matches" />
-          </Field>
-        </div>
-
-        <div className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md bg-sunken px-3 py-2.5 sm:grid-cols-[auto_auto_1fr]">
-          <CodeCell label="Category code" value={ed.categoryCode} />
-          <CodeCell label="Style code" value={ed.styleCode} />
-          <CodeCell label="Queue code" value={ed.queueCode} wide />
-        </div>
-
-        {d.category && ed.tags.length > 0 && (
-          <Group label="Styles" hint="Pick every style that describes this design.">
-            <div className="flex flex-wrap gap-1.5">
-              {ed.tags.map(s => <Chip key={s} active={d.styles.includes(s)} onClick={() => ed.set('styles', d.styles.includes(s) ? d.styles.filter(x => x !== s) : [...d.styles, s])}>{s}</Chip>)}
-            </div>
-          </Group>
-        )}
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Size" hint={ed.sizeNote ? <span className="text-warn">{ed.sizeNote}</span> : undefined}>
-            <ProductSizeInput category={d.category} style={d.style} value={d.size} onChange={ed.setSize} />
-          </Field>
-          <Group label="Look size" hint="How big the piece looks when worn.">
-            <Segmented value={d.lookSize} onChange={v => ed.set('lookSize', v)} options={LOOK_OPTIONS} />
-          </Group>
-        </div>
-
-        <Group label="Distinctiveness" hint="1 = everyday, 5 = one of a kind. Click the number again to clear it.">
-          <Segmented value={d.distinctiveness == null ? '' : String(d.distinctiveness)} options={DISTINCT_OPTIONS}
-            onChange={v => ed.set('distinctiveness', Number(v) === d.distinctiveness ? null : Number(v))} />
-        </Group>
-      </> })}
-
-      {section({ title: 'Images', children: (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Group label="CAD image">
-            <ImageField value={d.cadImageUrl} onChange={v => ed.set('cadImageUrl', v)} allowUpload={false} aspect="aspect-[16/10]" hint="Google Drive sharing must be “Anyone with the link”." />
-          </Group>
-          <Group label="Reference image">
-            <ImageField value={d.referenceImageUrl} onChange={v => ed.set('referenceImageUrl', v)} aspect="aspect-[16/10]" hint="Upload a photo or paste a link." />
-          </Group>
-        </div>
-      ) })}
-
-      {section({ title: 'Gold weight', children: (
-        <div className="grid grid-cols-3 gap-3">
-          {([['9kt', 'nineKt'], ['14kt', 'fourteenKt'], ['18kt', 'eighteenKt']] as const).map(([label, key]) => (
-            <Field key={key} label={label}>
-              <Input type="number" min={0} step={0.001} inputMode="decimal" className="num" placeholder="—" suffix="g" value={d[key]} onChange={e => ed.set(key, e.target.value)} />
+      <div className={cn('grid items-start', columns)}>
+        <div className={cn('min-w-0', gap)}>
+          {section('Design', <>
+            <Field label="Design number" required error={numberError} hint={numberHint}>
+              <Input size="lg" className="code text-md font-semibold md:text-md" value={ed.designNumber} readOnly={ed.locked} invalid={!!numberError} spellCheck={false} autoComplete="off"
+                placeholder={ed.numberLoading ? 'Getting the next number…' : 'e.g. RNG-P0321'} suffix={ed.numberLoading ? <Spinner /> : undefined}
+                onChange={e => ed.setNumber(e.target.value)} />
             </Field>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Category">
+                <Select ref={category} autoFocus={autoFocus} value={d.category} onChange={e => ed.setCategory(e.target.value)} placeholder="Select category…"
+                  options={CATEGORIES.map(c => ({ value: c, label: `${c} (${CATEGORY_MAP[c].code})` }))} />
+              </Field>
+              <Field label="Style" hint={d.category ? undefined : 'Choose a category first.'}>
+                <Combobox value={d.style} onChange={ed.setStyle} options={styleOptions} allowCustom={false} disabled={!d.category} placeholder="Select style…" emptyText="No style matches" />
+              </Field>
+            </div>
+
+            <div className="flex min-h-9 flex-wrap items-center gap-x-5 gap-y-1 rounded-md bg-sunken px-3 py-2" aria-label="Codes made from the design number, category and style">
+              <Code label="Queue code" value={ed.queueCode} />
+              <Code label="Category code" value={ed.categoryCode} />
+              <Code label="Style code" value={ed.styleCode} />
+            </div>
+
+            {d.category && ed.tags.length > 0 && (
+              <Field group label="Styles" hint="Pick every style that describes this design.">
+                <div className="flex flex-wrap gap-1.5">
+                  {ed.tags.map(s => <Chip key={s} active={d.styles.includes(s)} onClick={() => ed.set('styles', d.styles.includes(s) ? d.styles.filter(x => x !== s) : [...d.styles, s])}>{s}</Chip>)}
+                </div>
+              </Field>
+            )}
+          </>)}
+
+          {section('Size and look', <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Size" hint={ed.sizeNote ? <span className="text-warn">{ed.sizeNote}</span> : undefined}>
+                <ProductSizeInput category={d.category} style={d.style} value={d.size} onChange={ed.setSize} />
+              </Field>
+              <Field group label="Look size" hint="How big the piece looks when worn.">
+                <Segmented value={d.lookSize || 'none'} onChange={v => ed.set('lookSize', v === 'none' ? '' : v)} options={LOOK_OPTIONS} />
+              </Field>
+            </div>
+            <Field group label="Distinctiveness" hint="1 = everyday, 5 = one of a kind. Click the number again to clear it.">
+              {/* The toggle group itself (not the kit's Segmented) because pressing the chosen number again clears it. */}
+              <ToggleGroup type="single" variant="outline" spacing={0} aria-label="Distinctiveness" value={d.distinctiveness == null ? '' : String(d.distinctiveness)}
+                onValueChange={v => ed.set('distinctiveness', v ? Number(v) : null)}>
+                {DISTINCT_OPTIONS.map(o => <ToggleGroupItem key={o.value} value={o.value} className="px-2.5 text-sm text-ink-2 data-[state=on]:bg-muted data-[state=on]:text-foreground">{o.label}</ToggleGroupItem>)}
+              </ToggleGroup>
+            </Field>
+          </>)}
+
+          {section('Gold weight', (
+            <div className="grid grid-cols-3 gap-3">
+              {GOLD.map(([label, key]) => (
+                <Field key={key} label={label}>
+                  <Input type="number" min={0} step={0.001} inputMode="decimal" className="num" placeholder="—" suffix="g" value={d[key]} onChange={e => ed.set(key, e.target.value)} />
+                </Field>
+              ))}
+            </div>
           ))}
         </div>
-      ) })}
 
-      {section({ title: 'Stone lines', children: (
+        {/* Pictures: beside the fields on wide screens, and they stay put while the left side scrolls. */}
+        <div className={cn('min-w-0', page ? 'xl:sticky xl:top-[68px]' : 'lg:sticky lg:top-0')}>
+          {section('Images', <>
+            <Field group label="CAD image">
+              <ImageField value={d.cadImageUrl} onChange={v => ed.set('cadImageUrl', v)} allowUpload={false} aspect="aspect-[4/3]" hint="Google Drive sharing must be “Anyone with the link”." />
+            </Field>
+            <Field group label="Reference image">
+              <ImageField value={d.referenceImageUrl} onChange={v => ed.set('referenceImageUrl', v)} aspect="aspect-[16/9]" hint="Upload a photo or paste a link." />
+            </Field>
+          </>)}
+        </div>
+      </div>
+
+      {!page && <Separator />}
+      {section('Stone lines', (
         <div>
           <StoneLinesEditor value={d.stoneLines} onChange={v => ed.set('stoneLines', v)} />
           <p className="mt-2 text-xs text-ink-3">Weight fills in from the diamond gauge as soon as shape, size and pieces are in. Sizes are saved as 1.20 or 5.00X3.00.</p>
         </div>
-      ) })}
+      ), d.stoneLines.length ? [totals.dP ? `${totals.dP} diamonds` : '', totals.cP ? `${totals.cP} colour stones` : ''].filter(Boolean).join(' · ') : 'Optional')}
 
-      {section({ title: 'Production', children: <>
+      {!page && <Separator />}
+      {section('Production', <>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Rhodium instruction">
             <Input value={d.rhodiumInstruction} placeholder="e.g. Full rhodium, no rhodium, partial" onChange={e => ed.set('rhodiumInstruction', e.target.value)} />
@@ -294,7 +339,7 @@ export function ProductFields({ editor: ed, layout = 'drawer', autoFocus = true 
         <Field label="Remarks">
           <Textarea value={d.remarks} placeholder="Any notes or comments…" onChange={e => ed.set('remarks', e.target.value)} />
         </Field>
-      </> })}
+      </>)}
     </div>
   );
 }

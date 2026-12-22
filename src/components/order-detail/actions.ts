@@ -3,8 +3,8 @@
 // on failure the cache is put back and the reason is shown.
 import { api, keys, refresh, setOrder } from '@/lib/client';
 import type { Order, OrderProduct } from '@/lib/domain';
-import { toast } from '@/components/ui';
-import { applyLinePatch, nextStage, withProducts } from './lib';
+import { toast } from '@/components/kit';
+import { applyLinePatch, isTempLine, nextStage, withProducts } from './lib';
 
 // While several writes to one order are in flight, only the last answer is applied (so a quick second click is never undone by the first reply).
 const inFlight = new Map<string, number>();
@@ -65,12 +65,18 @@ export async function advanceAll(order: Order): Promise<{ moved: number; order: 
   return { moved, order: current };
 }
 
-/** A copy for a repeat order: same customer and products, nothing carried over from production. */
+/**
+ * A copy for a repeat order: same customer and products, nothing carried over from production.
+ * Cancelled lines are left behind. A piece on a temporary number is sent as a new piece, so the server gives the copy a T-number of its own.
+ */
 export function duplicateOrder(order: Order) {
   return api<Order>(keys.orders, { method: 'POST', body: {
     orderType: order.orderType, customerName: order.customerName, phoneNumber: order.phoneNumber || undefined,
     goldRate: order.goldRate, targetBudget: order.targetBudget ?? undefined, isUrgent: order.isUrgent, remarks: order.remarks || undefined,
     followUps: [],
-    products: order.products.map(p => ({ ...p, stage: 'cad', isCancelled: false, vendorFollowUps: [] })),
+    products: order.products.filter(p => !p.isCancelled).map(p => ({
+      ...p, stage: 'cad', isCancelled: false, vendorFollowUps: [],
+      ...(isTempLine(p) ? { isNewProduct: true, productCode: 'T' } : {}),
+    })),
   } });
 }

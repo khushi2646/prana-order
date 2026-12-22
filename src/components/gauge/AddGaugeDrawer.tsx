@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { api, getPref, keys, mutate, setPref } from '@/lib/client';
 import { formatSize, lookupGauge, type GaugeEntry } from '@/lib/domain';
 import { ShapeInput } from '@/components/domain';
-import { Button, Drawer, Field, Input, Segmented, toast } from '@/components/ui';
+import { Button, Drawer, Field, Input, Segmented, toast } from '@/components/kit';
 import { entryKey, fmtCarat, fmtMoney, keyOf, stonePrice, up } from './lib';
 
 export interface GaugeDraft { type: 'ROUND' | 'FANCY'; shape: string; L: string; W: string; caratPerStone: string; avgRatePerCt: string }
@@ -63,10 +63,9 @@ export function AddGaugeDrawer({ initial, entries, onClose, onCreated }:
         <Button type="submit" variant="primary" loading={saving}>Save</Button>
       </>}>
       <div className="space-y-4">
-        <div>
-          <span className="label">Type</span>
+        <Field label="Type" group>
           <Segmented value={f.type} onChange={type => set({ type })} options={[{ value: 'ROUND', label: 'Round' }, { value: 'FANCY', label: 'Fancy shape' }]} />
-        </div>
+        </Field>
 
         {!round && (
           <Field label="Shape" required error={tried && errors.shape}>
@@ -97,7 +96,7 @@ export function AddGaugeDrawer({ initial, entries, onClose, onCreated }:
             <Input className="num" inputMode="decimal" suffix="ct" value={f.caratPerStone} onChange={e => set({ caratPerStone: e.target.value })} placeholder={nearest ? fmtCarat(nearest.caratPerStone) : '0.010'} invalid={tried && !!errors.carat} />
           </Field>
           <Field label="Average rate per carat" error={errors.rate}
-            action={nearest?.avgRatePerCt != null && rateText === '' ? <button type="button" className="text-xs font-medium text-brand hover:underline" onClick={() => set({ avgRatePerCt: String(Math.round(nearest.avgRatePerCt!)) })}>Use ₹{Math.round(nearest.avgRatePerCt).toLocaleString('en-IN')}</button> : undefined}>
+            action={nearest?.avgRatePerCt != null && rateText === '' ? <Button variant="ghost" size="xs" className="-my-1 h-5 px-1" onClick={() => set({ avgRatePerCt: String(Math.round(nearest.avgRatePerCt!)) })}>Use ₹{Math.round(nearest.avgRatePerCt).toLocaleString('en-IN')}</Button> : undefined}>
             <Input className="num" inputMode="decimal" prefix={<span className="text-sm">₹</span>} value={f.avgRatePerCt} onChange={e => set({ avgRatePerCt: e.target.value })} placeholder="Optional" invalid={!!errors.rate} />
           </Field>
         </div>

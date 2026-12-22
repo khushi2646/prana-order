@@ -1,15 +1,11 @@
 'use client';
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback } from 'react';
+import { useTheme as useNextTheme } from 'next-themes';
 
-const listeners = new Set<() => void>();
-const get = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+/** Light / dark / system, kept by next-themes (class `dark` on <html>, saved as `prana-theme`). */
 export function useTheme() {
-  const theme = useSyncExternalStore(cb => { listeners.add(cb); return () => listeners.delete(cb); }, get, () => 'light' as const);
-  const toggle = useCallback(() => {
-    const next = get() === 'dark' ? 'light' : 'dark';
-    if (next === 'dark') document.documentElement.dataset.theme = 'dark'; else delete document.documentElement.dataset.theme;
-    try { localStorage.setItem('prana-theme', next); } catch { /* ignore */ }
-    listeners.forEach(l => l());
-  }, []);
-  return { theme, toggle };
+  const { resolvedTheme, theme: choice, setTheme } = useNextTheme();
+  const theme: 'light' | 'dark' = resolvedTheme === 'dark' ? 'dark' : 'light';
+  const toggle = useCallback(() => setTheme(theme === 'dark' ? 'light' : 'dark'), [theme, setTheme]);
+  return { theme, toggle, choice: (choice ?? 'light') as 'light' | 'dark' | 'system', setTheme: setTheme as (t: 'light' | 'dark' | 'system') => void };
 }

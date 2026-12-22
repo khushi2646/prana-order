@@ -63,6 +63,8 @@ const OrderSchema = new Schema({
   products:     [OrderProductSchema],
   status:       { type: String, enum: ['open', 'closed'], default: 'open' },
   closedAt:     { type: Date, default: null },
+  // A closed order stays in the board's Order Received column until someone clears it by hand.
+  offBoard:     { type: Boolean, default: false },
   createdAt:    { type: Date, default: Date.now },
   updatedAt:    { type: Date, default: Date.now },
 });
@@ -85,6 +87,7 @@ OrderSchema.pre('save', function () {
   const closed = live.length > 0 && live.every(p => p.stage === 'order_received');
   if (closed && this.status !== 'closed') { this.status = 'closed'; this.closedAt = new Date(); }
   if (!closed && this.status !== 'open') { this.status = 'open'; this.closedAt = null; }
+  if (!closed) this.offBoard = false;
   this.updatedAt = new Date();
 });
 

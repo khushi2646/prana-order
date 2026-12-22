@@ -1,11 +1,10 @@
 'use client';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, ClipboardList, CornerDownLeft, Gem, LayoutDashboard, Moon, PackagePlus, PackageSearch, Plus, Ruler, Search, Settings, Shapes, Sun } from 'lucide-react';
-import { cn } from '@/lib/cn';
+import { ClipboardList, Gem, LayoutDashboard, Moon, PackagePlus, PackageSearch, Plus, Ruler, Settings, Shapes, Sun } from 'lucide-react';
 import { prefetchOrder, prefetchProduct, useOrders, useProducts } from '@/lib/client';
 import { dueState, fmtDateShort, plural } from '@/lib/domain';
-import { Kbd, Portal } from '@/components/ui';
+import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Thumb } from '@/components/domain/Thumb';
 import { useTheme } from './theme';
 
@@ -18,8 +17,6 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const { data: products } = useProducts();
   const { theme, toggle } = useTheme();
   const [q, setQ] = useState('');
-  const [hi, setHi] = useState(0);
-  const listRef = useRef<HTMLDivElement>(null);
 
   const items = useMemo<Item[]>(() => {
     const query = q.trim().toLowerCase();
@@ -29,7 +26,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
       { id: 'a-new-entry', group: 'Actions', label: 'New diamond ledger entry', icon: <Gem />, href: '/ledger?tab=new' },
       { id: 'a-stock', group: 'Actions', label: 'Check diamond stock for an order', icon: <PackageSearch />, href: '/stock-check' },
       { id: 'a-theme', group: 'Actions', label: theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme', icon: theme === 'dark' ? <Sun /> : <Moon />, run: toggle },
-      { id: 'g-home', group: 'Go to', label: 'Dashboard', icon: <LayoutDashboard />, href: '/' },
+      { id: 'g-home', group: 'Go to', label: 'Home', icon: <LayoutDashboard />, href: '/' },
       { id: 'g-orders', group: 'Go to', label: 'Orders', icon: <ClipboardList />, href: '/orders' },
       { id: 'g-kanban', group: 'Go to', label: 'Production board', icon: <ClipboardList />, href: '/orders?view=board' },
       { id: 'g-products', group: 'Go to', label: 'Products', icon: <Shapes />, href: '/products' },
@@ -72,58 +69,38 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
     return out;
   }, [q, orders, products, theme, toggle]);
 
-  useEffect(() => { const el = listRef.current?.querySelector<HTMLElement>(`[data-i="${hi}"]`); el?.scrollIntoView({ block: 'nearest' }); items[hi]?.onHover?.(); }, [hi, items]);
-
   const go = (it?: Item) => { if (!it) return; onClose(); if (it.run) it.run(); else if (it.href) router.push(it.href); };
-  let lastGroup = '';
+  const groups = useMemo(() => {
+    const out: { name: string; items: Item[] }[] = [];
+    for (const it of items) { const g = out[out.length - 1]; if (g && g.name === it.group) g.items.push(it); else out.push({ name: it.group, items: [it] }); }
+    return out;
+  }, [items]);
 
   return (
-    <Portal>
-      <div className="fixed inset-0 z-[90] flex items-start justify-center px-4 pt-[12vh]">
-        <div className="absolute inset-0 animate-fade-in bg-black/40 backdrop-blur-[2px]" onClick={onClose} />
-        <div role="dialog" aria-label="Search" className="relative flex max-h-[70vh] w-full max-w-xl animate-pop-in flex-col overflow-hidden rounded-xl bg-raised shadow-pop">
-          <div className="flex items-center gap-2.5 border-b border-line px-4">
-            <Search className="h-4 w-4 shrink-0 text-ink-3" />
-            <input autoFocus value={q} onChange={e => { setQ(e.target.value); setHi(0); }} placeholder="Search orders, customers, design numbers… or type a command"
-              className="h-12 flex-1 bg-transparent text-md text-ink placeholder:text-ink-3 focus:outline-none"
-              onKeyDown={e => {
-                if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => Math.min(h + 1, items.length - 1)); }
-                else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => Math.max(h - 1, 0)); }
-                else if (e.key === 'Enter') { e.preventDefault(); go(items[hi]); }
-                else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-              }} />
-            <Kbd>Esc</Kbd>
-          </div>
-          <div ref={listRef} className="flex-1 overflow-y-auto p-1.5">
-            {items.length === 0 && <p className="px-3 py-8 text-center text-sm text-ink-3">Nothing matches “{q}”.</p>}
-            {items.map((it, i) => {
-              const header = it.group !== lastGroup ? it.group : null; lastGroup = it.group;
-              return (
-                <div key={it.id}>
-                  {header && <p className="eyebrow px-2.5 pb-1 pt-2.5">{header}</p>}
-                  <button type="button" data-i={i} onMouseMove={() => { if (hi !== i) setHi(i); }} onClick={() => go(it)}
-                    className={cn('flex w-full items-center gap-3 rounded-md px-2.5 py-1.5 text-left', i === hi ? 'bg-sunken' : '')}>
-                    {it.thumb !== undefined
-                      ? <Thumb src={it.thumb} size={32} className="h-8 w-8 rounded" />
-                      : <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-sunken text-ink-2 [&>svg]:h-4 [&>svg]:w-4">{it.icon}</span>}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-base font-medium text-ink">{it.label}</span>
-                      {it.sub && <span className="block truncate text-xs text-ink-3">{it.sub}</span>}
-                    </span>
-                    {it.badge}
-                    {i === hi && <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-ink-3" />}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-4 border-t border-line bg-sunken/60 px-4 py-2 text-xs text-ink-3">
-            <span className="flex items-center gap-1"><Kbd>↑</Kbd><Kbd>↓</Kbd> move</span>
-            <span className="flex items-center gap-1"><Kbd>↵</Kbd> open</span>
-            <span className="ml-auto flex items-center gap-1">Press <Kbd>?</Kbd> for shortcuts <ArrowRight className="h-3 w-3" /></span>
-          </div>
-        </div>
-      </div>
-    </Portal>
+    <CommandDialog open onOpenChange={o => { if (!o) onClose(); }} title="Search" description="Search orders, customers and design numbers, or run a command" className="top-[12vh] sm:max-w-xl">
+      {/* Matching is done above (orders by customer/phone/design, products by number first), so cmdk only handles the keyboard. */}
+      <Command shouldFilter={false} onValueChange={v => items.find(i => i.id === v)?.onHover?.()}>
+        <CommandInput value={q} onValueChange={setQ} placeholder="Search orders, customers, design numbers… or type a command" />
+        <CommandList className="max-h-[60vh]">
+          <CommandEmpty>Nothing matches “{q}”.</CommandEmpty>
+          {groups.map((g, gi) => (
+            <CommandGroup key={g.name + gi} heading={g.name}>
+              {g.items.map(it => (
+                <CommandItem key={it.id} value={it.id} onSelect={() => go(it)} className="gap-3">
+                  {it.thumb !== undefined
+                    ? <Thumb src={it.thumb} size={32} className="size-8 rounded-md border" />
+                    : <span className="flex size-8 shrink-0 items-center justify-center rounded-md border text-muted-foreground [&>svg]:size-4">{it.icon}</span>}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{it.label}</span>
+                    {it.sub && <span className="block truncate text-xs text-muted-foreground">{it.sub}</span>}
+                  </span>
+                  {it.badge}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ))}
+        </CommandList>
+      </Command>
+    </CommandDialog>
   );
 }

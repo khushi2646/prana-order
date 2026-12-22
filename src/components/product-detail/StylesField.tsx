@@ -1,56 +1,73 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { Check, Pencil, Plus, Settings2, Trash2, X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { api, keys, mutate, refresh, useCategoryStyles } from '@/lib/client';
 import { plural, type Product } from '@/lib/domain';
-import { Button, IconButton, Input, Modal, Spinner, confirm, toast } from '@/components/ui';
+import { Button, IconButton, Input, Modal, Popover, Spinner, confirm, toast } from '@/components/kit';
+import { Badge } from '@/components/ui/badge';
+import { Separator } from '@/components/ui/separator';
 import { useSavedTick, type ProductEditor } from './editor';
-import { FieldBox } from './fields';
+import { SavedTick } from './fields';
 
 const USAGE_KEY = `${keys.categoryStyles}?usage=1`;
 interface StylesResponse { styles: Record<string, string[]>; usage?: Record<string, Record<string, number>>; affected?: number }
 
 /**
- * Style tags of a product. One click ticks or unticks a tag (saved at once).
- * "Edit list" opens the same controls as Settings: add, rename or remove a style for the whole category.
+ * Style tags of a product. The ticked tags show as chips (× takes one off); "Add tag" opens the category's list to tick more.
+ * "Edit list" opens the same controls as Settings: add, rename or remove a tag for the whole category.
  */
 export function StylesField({ product, editor }: { product: Product; editor: ProductEditor }) {
   const { styles: all } = useCategoryStyles();
+  const [open, setOpen] = useState(false);
   const [manage, setManage] = useState(false);
+  const [q, setQ] = useState('');
   const [saved, track] = useSavedTick();
+  const anchor = useRef<HTMLButtonElement>(null);
   const category = product.category ?? '';
   const list = useMemo(() => all[category] ?? [], [all, category]);
   const ticked = useMemo(() => product.styles ?? [], [product.styles]);
-  // Tags stored on the product that are no longer in the category list still show, so they can be unticked.
-  const strays = ticked.filter(s => !list.includes(s));
+  const shown = list.filter(s => s.toLowerCase().includes(q.trim().toLowerCase()));
 
   const toggle = (s: string) => { track(editor.update({ styles: ticked.includes(s) ? ticked.filter(x => x !== s) : [...ticked, s] })).catch(() => {}); };
 
   return (
-    <FieldBox label={<>Styles{ticked.length > 0 && <span className="num ml-1.5 text-ink-3">{ticked.length} ticked</span>}</>} saved={saved}
-      action={category ? <button type="button" onClick={() => setManage(true)} className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"><Settings2 className="h-3 w-3" />Edit list</button> : undefined}>
-      {!category && strays.length === 0
-        ? <p className="py-1 text-sm text-ink-3">Choose a category to see its styles.</p>
-        : list.length === 0 && strays.length === 0
-          ? <p className="py-1 text-sm text-ink-3">No styles for {category} yet. <button type="button" className="font-medium text-brand hover:underline" onClick={() => setManage(true)}>Add the first one</button></p>
-          : (
-            <div className="flex flex-wrap gap-1.5">
-              {[...list, ...strays].map(s => {
-                const on = ticked.includes(s);
-                return (
-                  <button key={s} type="button" aria-pressed={on} onClick={() => toggle(s)} title={list.includes(s) ? undefined : 'No longer in the list for this category'}
-                    className={cn('inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-sm font-medium transition-colors',
-                      on ? 'border-brand bg-brand text-brand-on' : 'border-line-strong bg-surface text-ink-2 hover:border-ink-3 hover:text-ink', !list.includes(s) && 'border-dashed')}>
-                    {on && <Check className="h-3 w-3" />}{s}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+    <div className="relative flex min-h-8 flex-wrap items-center gap-1 py-1">
+      {ticked.map(s => (
+        <Badge key={s} variant="outline" title={list.includes(s) || !category ? undefined : 'No longer in the list for this category'}
+          className={cn('h-6 gap-0.5 rounded-md border-line-strong pr-0.5 pl-2 text-ink', !list.includes(s) && 'border-dashed text-ink-2')}>
+          {s}
+          <Button variant="ghost" size="xs" aria-label={`Remove tag ${s}`} title="Take this tag off" onClick={() => toggle(s)} className="size-5 rounded-sm px-0 text-ink-3"><X /></Button>
+        </Badge>
+      ))}
+      {category
+        ? <Button ref={anchor} size="xs" aria-expanded={open} onClick={() => setOpen(o => !o)} icon={<Plus />} className="border-dashed border-line-strong text-ink-3">{ticked.length ? 'Add' : 'Add tag'}</Button>
+        : ticked.length === 0 && <span className="text-sm text-ink-3">Choose a category to see its tags</span>}
+      <SavedTick show={saved} />
+
+      <Popover anchor={anchor} open={open} onClose={() => { setOpen(false); setQ(''); }} className="w-60">
+        {list.length > 7 && <div className="border-b border-line p-1.5"><Input size="sm" autoFocus value={q} placeholder="Find a tag" onChange={e => setQ(e.target.value)} /></div>}
+        <div className="max-h-64 overflow-y-auto p-1" role="listbox" aria-label={`Style tags for ${category}`}>
+          {list.length === 0 && <p className="px-2 py-2 text-sm text-ink-3">No tags for {category} yet.</p>}
+          {list.length > 0 && shown.length === 0 && <p className="px-2 py-2 text-sm text-ink-3">No tag matches “{q}”.</p>}
+          {shown.map(s => {
+            const on = ticked.includes(s);
+            return (
+              <Button key={s} variant="ghost" role="option" aria-selected={on} onClick={() => toggle(s)} className="w-full justify-start gap-2 rounded-md px-2 font-normal">
+                <span aria-hidden className={cn('flex size-4 shrink-0 items-center justify-center rounded-[4px] border', on ? 'border-primary bg-primary text-primary-foreground' : 'border-input')}>{on && <Check className="size-3" />}</span>
+                <span className="min-w-0 flex-1 truncate text-left">{s}</span>
+              </Button>
+            );
+          })}
+        </div>
+        <Separator />
+        <div className="p-1">
+          <Button variant="ghost" onClick={() => { setOpen(false); setQ(''); setManage(true); }} icon={<Settings2 className="text-ink-3" />} className="w-full justify-start px-2">Edit the {category} list…</Button>
+        </div>
+      </Popover>
       {manage && <ManageStyles category={category} productId={product._id} onClose={() => setManage(false)} onAdded={s => { if (!ticked.includes(s)) toggle(s); }} />}
-    </FieldBox>
+    </div>
   );
 }
 
@@ -107,15 +124,15 @@ function ManageStyles({ category, productId, onClose, onAdded }: { category: str
   };
 
   return (
-    <Modal open onClose={onClose} title={`Styles for ${category}`} width="md" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+    <Modal open onClose={onClose} title={`Style tags for ${category}`} width="md" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
       <form className="flex gap-2" onSubmit={e => { e.preventDefault(); void add(); }}>
         <Input autoFocus value={name} placeholder="New style name" onChange={e => setName(e.target.value)} />
         <Button type="submit" variant="primary" icon={<Plus className="h-4 w-4" />} disabled={!name.trim()} loading={busy === name.trim() && !!name.trim()}>Add</Button>
       </form>
-      <p className="mt-1.5 text-xs text-ink-3">The list is shared by every {category} product. Renaming or removing a style changes all products that use it.</p>
+      <p className="mt-1.5 text-xs text-ink-3">The list is shared by every {category} product. Renaming or removing a tag changes all products that use it.</p>
 
       <div className="mt-3 divide-y divide-line rounded-lg border border-line">
-        {list.length === 0 && <p className="px-3 py-4 text-sm text-ink-3">No styles yet.</p>}
+        {list.length === 0 && <p className="px-3 py-4 text-sm text-ink-3">No tags yet.</p>}
         {list.map(s => (
           <div key={s} className="flex min-h-10 items-center gap-2 px-3 py-1">
             {editing === s ? (
@@ -126,8 +143,8 @@ function ManageStyles({ category, productId, onClose, onAdded }: { category: str
               </form>
             ) : (
               <>
-                <span className="min-w-0 flex-1 truncate text-base text-ink">{s}</span>
-                <span className="num shrink-0 text-xs text-ink-3">{isLoading && !data ? '' : (usage[s] ?? 0) > 0 ? plural(usage[s], 'product') : 'Not used'}</span>
+                <span className="min-w-0 flex-1 truncate text-sm text-ink">{s}</span>
+                <span className="num shrink-0 text-xs text-ink-3">{isLoading && !data ? '' : (usage[s] ?? 0) > 0 ? `used by ${plural(usage[s], 'product')}` : 'Not used'}</span>
                 {busy === s ? <Spinner className="mx-1.5" /> : <>
                   <IconButton label={`Rename ${s}`} onClick={() => { setEditing(s); setDraft(s); }}><Pencil className="h-3.5 w-3.5" /></IconButton>
                   <IconButton label={`Remove ${s}`} variant="danger-ghost" onClick={() => void remove(s)}><Trash2 className="h-3.5 w-3.5" /></IconButton>

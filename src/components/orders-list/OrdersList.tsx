@@ -1,18 +1,22 @@
 'use client';
+import { Fragment, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ClipboardList, Copy, ExternalLink, Flame, MessageCircle, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { prefetchOrder } from '@/lib/client';
+import { prefetchOrder, useProducts } from '@/lib/client';
 import { activeProducts, isOrderClosed, orderProgress, plural, timeAgo, waLink, type Order } from '@/lib/domain';
-import { Button, EmptyState, IconButton, Menu, Progress, toast, toneDot, type MenuItem } from '@/components/ui';
-import { ClosedBadge, DueLabel, OrderTypeBadge, UrgentBadge } from '@/components/domain';
+import { Button, Card, EmptyState, IconButton, Menu, toast, type MenuItem } from '@/components/kit';
+import { Table, TableBody, TableHeader, TableRow } from '@/components/ui/table';
+import { ClosedBadge } from '@/components/domain';
 import { useOrderActions } from './actions';
-import { stageCounts } from './query';
+import { flattenLines, type Bucket, type Line, type OrderGroup } from './query';
+import { DueCell, GroupRow, StageDots, StageStrip, StageStripHead, Td, Th, ThumbStack, UrgentToggle } from './parts';
 
-const waText = (o: Order) => `Hello ${o.customerName}, this is Prana about your order ${o.orderId}.`;
+export const waText = (o: Order) => `Hello ${o.customerName}, this is Prana about your order ${o.orderId}.`;
 
-function useRowMenu() {
+/** The actions offered for one order (row menu and preview panel share them). */
+export function useOrderMenu() {
   const router = useRouter();
   const { deleteOrder, duplicateOrder, setUrgent } = useOrderActions();
   return (o: Order): MenuItem[] => {
@@ -30,130 +34,186 @@ function useRowMenu() {
   };
 }
 
-/** Product count, a dot + count per stage that has products, and how far the order is through production. */
-function Pipeline({ o, className }: { o: Order; className?: string }) {
-  const live = activeProducts(o.products);
-  if (!live.length) return <span className={cn('text-sm text-ink-3', className)}>No products yet</span>;
-  const pct = orderProgress(o);
-  return (
-    <div className={cn('min-w-0', className)}>
-      <div className="flex items-center gap-2.5">
-        <span className="num shrink-0 font-medium text-ink">{plural(live.length, 'product')}</span>
-        <span className="flex min-w-0 items-center gap-2 text-xs text-ink-2">
-          {stageCounts(o.products).filter(s => s.count > 0).map(s => (
-            <span key={s.value} title={`${s.label}: ${s.count}`} className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className={cn('h-1.5 w-1.5 rounded-full', toneDot(s.tone))} />{s.short}{live.length > 1 && <span className="num text-ink-3">{s.count}</span>}
-            </span>
-          ))}
-        </span>
-      </div>
-      <div className="mt-1.5 flex items-center gap-2">
-        <Progress value={pct} tone={pct === 100 ? 'ok' : 'brand'} className="max-w-[180px]" />
-        <span className="num w-8 shrink-0 text-2xs text-ink-3">{pct}%</span>
-      </div>
-    </div>
-  );
-}
-
-function WhatsApp({ o }: { o: Order }) {
+export function WhatsApp({ o, className }: { o: Order; className?: string }) {
   const href = o.orderType === 'customer' ? waLink(o.phoneNumber, waText(o)) : '';
   if (!href) return null;
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" title="Open on WhatsApp" aria-label={`Open ${o.customerName} on WhatsApp`} onClick={e => e.stopPropagation()}
-      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-ok-soft hover:text-ok">
+      className={cn('inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-3 transition-colors hover:bg-ok-soft hover:text-ok', className)}>
       <MessageCircle className="h-3.5 w-3.5" />
     </a>
   );
 }
 
-export function OrdersList({ rows, total, onClear, onNew }: { rows: Order[]; total: number; onClear: () => void; onNew: () => void }) {
-  const router = useRouter();
-  const menu = useRowMenu();
-  const open = (o: Order) => router.push(`/orders/${o._id}`);
+const BUCKET_TONE: Partial<Record<Bucket, string>> = { overdue: 'bg-danger', today: 'bg-warn' };
+function GroupLabel({ g }: { g: OrderGroup }) {
+  return (
+    <span className="flex items-center gap-2 text-xs font-medium text-ink-2">
+      {g.bucket && BUCKET_TONE[g.bucket] && <span className={cn('h-1.5 w-1.5 rounded-full', BUCKET_TONE[g.bucket])} />}
+      <span className={cn(g.bucket === 'overdue' && 'text-danger', g.bucket === 'today' && 'text-warn')}>{g.label}</span>
+      <span className="num font-normal text-ink-3">{g.rows.length}</span>
+    </span>
+  );
+}
 
-  if (!rows.length) {
+interface Props {
+  groups: OrderGroup[];
+  /** Orders in the system before filtering: decides which empty message to show. */
+  total: number;
+  onClear: () => void; onNew: () => void;
+  selectedId: string | null; onSelect: (id: string) => void;
+  /** A preview panel is showing next to the list: a click selects the row instead of opening the order. */
+  preview: boolean;
+}
+
+/** Orders as a dense table (cards on a phone), grouped under due headers. j / k move the selection, Enter opens it, u flips urgent. */
+export function OrdersList({ groups, total, onClear, onNew, selectedId, onSelect, preview }: Props) {
+  const router = useRouter();
+  const menu = useOrderMenu();
+  const { setUrgent } = useOrderActions();
+  const { byId, byCode } = useProducts();
+  const flat = useMemo(() => groups.flatMap(g => g.rows), [groups]);
+  const linesOf = useMemo(() => {
+    const map = new Map<string, Line[]>();
+    for (const o of flat) map.set(o._id, flattenLines([o], byId, byCode));
+    return map;
+  }, [flat, byId, byCode]);
+  const tableRef = useRef<HTMLTableElement>(null);
+
+  // Keyboard: the newest values are read through a ref so the listener is attached once.
+  const live = useRef({ flat, selectedId, onSelect, setUrgent, router });
+  useEffect(() => { live.current = { flat, selectedId, onSelect, setUrgent, router }; });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || !el || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const { flat: rows, selectedId: sel, onSelect: pick, setUrgent: urgent, router: r } = live.current;
+      if (!rows.length) return;
+      const i = rows.findIndex(o => o._id === sel);
+      const move = (to: number) => {
+        e.preventDefault();
+        const next = rows[Math.max(0, Math.min(rows.length - 1, to))];
+        pick(next._id); prefetchOrder(next._id);
+        requestAnimationFrame(() => tableRef.current?.querySelector(`[data-row="${next._id}"]`)?.scrollIntoView({ block: 'nearest' }));
+      };
+      if (e.key === 'j' || e.key === 'ArrowDown') move(i + 1);
+      else if (e.key === 'k' || e.key === 'ArrowUp') move(i < 0 ? 0 : i - 1);
+      else if (e.key === 'Enter' && i >= 0 && !/^(BUTTON|A)$/.test(el.tagName)) { e.preventDefault(); r.push(`/orders/${rows[i]._id}`); }
+      else if (e.key === 'u' && i >= 0) { e.preventDefault(); void urgent(rows[i], !rows[i].isUrgent); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  if (!flat.length) {
     return (
-      <div className="card">
+      <Card pad={false}>
         {total === 0
           ? <EmptyState icon={<ClipboardList />} title="No orders yet" description="Create the first order, then add products to it." action={<Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={onNew}>New order</Button>} />
           : <EmptyState icon={<ClipboardList />} title="No orders match" description="Try a different search or remove a filter." action={<Button onClick={onClear}>Clear filters</Button>} />}
-      </div>
+      </Card>
     );
   }
+
+  const open = (o: Order) => router.push(`/orders/${o._id}`);
+  const grouped = groups.some(g => g.bucket);
+  // With the preview panel next to the list the "Updated" column only fits on very wide screens (the panel shows it too).
+  const updatedCol = preview ? 'hidden min-[1680px]:table-cell' : '';
 
   return (
     <>
       {/* Desktop: dense table */}
-      <div className="card hidden overflow-x-auto lg:block">
-        <table className="table">
-          <thead>
-            <tr>
-              <th className="w-[1%]">Order</th><th>Customer</th><th className="w-[1%]">Type</th><th>Products</th><th>Delivery</th><th className="w-[1%]">Updated</th><th className="w-[1%]" aria-label="Actions" />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(o => {
-              const closed = isOrderClosed(o);
-              return (
-                <tr key={o._id} onClick={() => open(o)} onMouseEnter={() => prefetchOrder(o._id)} className="cursor-pointer">
-                  <td>
-                    <span className="flex items-center gap-2 whitespace-nowrap">
-                      <Link href={`/orders/${o._id}`} onClick={e => e.stopPropagation()} onFocus={() => prefetchOrder(o._id)} className="code font-semibold text-ink hover:text-brand hover:underline">{o.orderId}</Link>
-                      {o.isUrgent && <UrgentBadge />}
-                      {closed && <ClosedBadge />}
-                    </span>
-                  </td>
-                  <td>
-                    <span className="flex items-center gap-1.5">
-                      <span className="min-w-0">
-                        <span className="block max-w-[220px] truncate font-medium text-ink">{o.customerName}</span>
-                        {o.phoneNumber && <span className="num block text-xs text-ink-3">{o.phoneNumber}</span>}
-                      </span>
-                      <WhatsApp o={o} />
-                    </span>
-                  </td>
-                  <td><OrderTypeBadge type={o.orderType} /></td>
-                  <td><Pipeline o={o} /></td>
-                  <td><DueLabel order={o} /></td>
-                  <td className="whitespace-nowrap text-xs text-ink-3" title={new Date(o.updatedAt || o.createdAt).toLocaleString('en-IN')}>{timeAgo(o.updatedAt || o.createdAt)}</td>
-                  <td>
-                    <Menu items={menu(o)} trigger={toggle => <IconButton label={`Actions for ${o.orderId}`} onClick={toggle}><MoreHorizontal className="h-4 w-4" /></IconButton>} />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      <Card pad={false} className="hidden overflow-hidden lg:block">
+          <Table ref={tableRef}>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <Th className="w-[1%]">Products</Th><Th>Order</Th><Th>Customer</Th><Th className="w-[1%]"><StageStripHead /></Th>
+                <Th className="w-[1%]">Delivery</Th><Th className={cn('w-[1%]', updatedCol)}>Updated</Th><Th className="w-[1%]" aria-label="Actions" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {groups.map(g => (
+                <Fragment key={g.bucket ?? 'all'}>
+                  {grouped && <GroupRow colSpan={7} data-group={g.bucket}><GroupLabel g={g} /></GroupRow>}
+                  {g.rows.map(o => {
+                    const closed = isOrderClosed(o), lines = linesOf.get(o._id) ?? [], n = activeProducts(o.products).length;
+                    const selected = o._id === selectedId;
+                    return (
+                      <TableRow key={o._id} data-row={o._id} data-order={o.orderId} aria-selected={selected} data-state={selected ? 'selected' : undefined}
+                        onClick={() => (preview ? onSelect(o._id) : open(o))} onDoubleClick={() => open(o)} onMouseEnter={() => prefetchOrder(o._id)}
+                        className="group cursor-pointer scroll-mt-28">
+                        <Td className="relative pr-1">
+                          {selected && <span className="absolute inset-y-0 left-0 w-0.5 bg-brand" />}
+                          <ThumbStack lines={lines} />
+                        </Td>
+                        <Td>
+                          <span className="flex items-center gap-1 whitespace-nowrap">
+                            <Link href={`/orders/${o._id}`} onClick={e => e.stopPropagation()} onFocus={() => prefetchOrder(o._id)} className="code font-semibold text-ink underline-offset-2 hover:underline">{o.orderId}</Link>
+                            <UrgentToggle order={o} onToggle={() => void setUrgent(o, !o.isUrgent)} />
+                            {closed && <ClosedBadge />}
+                          </span>
+                          <span className="block whitespace-nowrap text-xs text-ink-3">{o.orderType === 'customer' ? 'Customer' : 'Stock'} · {n ? plural(n, 'product') : 'no products'}</span>
+                        </Td>
+                        <Td>
+                          <span className="block max-w-[190px] truncate font-medium text-ink">{o.customerName}</span>
+                          <span className="flex h-4 items-center gap-1 text-xs text-ink-3">
+                            {o.phoneNumber ? <span className="num">{o.phoneNumber}</span> : <span>{o.orderType === 'stock' ? 'For stock' : 'No phone'}</span>}
+                            <WhatsApp o={o} />
+                          </span>
+                        </Td>
+                        <Td>
+                          <span className="flex items-center gap-2">
+                            <StageStrip order={o} />
+                            <span className="num w-8 text-right text-xs text-ink-3">{n ? `${orderProgress(o)}%` : ''}</span>
+                          </span>
+                        </Td>
+                        <Td><DueCell order={o} /></Td>
+                        <Td className={cn('text-xs whitespace-nowrap text-muted-foreground', updatedCol)} title={new Date(o.updatedAt || o.createdAt).toLocaleString('en-IN')}>{timeAgo(o.updatedAt || o.createdAt)}</Td>
+                        <Td className="pl-0">
+                          <Menu items={menu(o)} trigger={() => <IconButton label={`Actions for ${o.orderId}`}><MoreHorizontal className="h-4 w-4" /></IconButton>} />
+                        </Td>
+                      </TableRow>
+                    );
+                  })}
+                </Fragment>
+              ))}
+            </TableBody>
+          </Table>
+      </Card>
 
-      {/* Phones and tablets: cards */}
-      <ul className="grid gap-2.5 sm:grid-cols-2 lg:hidden">
-        {rows.map(o => (
-          <li key={o._id} onClick={() => open(o)} onTouchStart={() => prefetchOrder(o._id)} onMouseEnter={() => prefetchOrder(o._id)}
-            className="card cursor-pointer p-3 transition-shadow hover:shadow-lift">
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <Link href={`/orders/${o._id}`} onClick={e => e.stopPropagation()} className="code font-semibold text-ink">{o.orderId}</Link>
-                  <OrderTypeBadge type={o.orderType} />
-                  {o.isUrgent && <UrgentBadge />}
-                  {isOrderClosed(o) && <ClosedBadge />}
-                </p>
-                <p className="mt-1 truncate text-base font-medium text-ink">{o.customerName}{o.phoneNumber && <span className="num ml-2 text-xs font-normal text-ink-3">{o.phoneNumber}</span>}</p>
-              </div>
-              <span className="-mr-1 -mt-1 flex shrink-0 items-center" onClick={e => e.stopPropagation()}>
-                <WhatsApp o={o} />
-                <Menu items={menu(o)} trigger={toggle => <IconButton label={`Actions for ${o.orderId}`} onClick={toggle}><MoreHorizontal className="h-4 w-4" /></IconButton>} />
-              </span>
-            </div>
-            <Pipeline o={o} className="mt-2.5" />
-            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line pt-2">
-              <DueLabel order={o} />
-              <span className="text-xs text-ink-3">{timeAgo(o.updatedAt || o.createdAt)}</span>
-            </div>
-          </li>
+      {/* Phones and tablets: compact rows */}
+      <Card pad={false} className="overflow-hidden lg:hidden">
+        {groups.map(g => (
+          <Fragment key={g.bucket ?? 'all'}>
+            {grouped && <div className="flex h-7 items-center border-b bg-muted/50 px-3"><GroupLabel g={g} /></div>}
+            <ul>
+              {g.rows.map(o => (
+                <li key={o._id} data-order={o.orderId} onClick={() => open(o)} onTouchStart={() => prefetchOrder(o._id)}
+                  className="flex cursor-pointer items-center gap-3 border-b border-line py-2.5 pl-3 pr-1 transition-colors last:border-b-0 active:bg-sunken">
+                  <span className="relative hidden shrink-0 min-[360px]:block">
+                    <ThumbStack lines={(linesOf.get(o._id) ?? []).slice(0, 1)} box="h-10 w-10" />
+                    {(linesOf.get(o._id)?.length ?? 0) > 1 && <span className="num absolute -bottom-1 -right-1 rounded border border-line bg-surface px-1 text-[10px] font-medium leading-4 text-ink-2">{linesOf.get(o._id)!.length}</span>}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-1">
+                      <Link href={`/orders/${o._id}`} onClick={e => e.stopPropagation()} className="code text-sm font-semibold text-ink">{o.orderId}</Link>
+                      {o.isUrgent && <Flame className="h-3.5 w-3.5 shrink-0 fill-danger/25 text-danger" aria-label="Urgent" />}
+                      {isOrderClosed(o) && <ClosedBadge />}
+                    </p>
+                    <p className="truncate text-sm text-ink-2">{o.customerName}{o.orderType === 'customer' && o.phoneNumber && <span className="num ml-1.5 text-xs text-ink-3">{o.phoneNumber}</span>}</p>
+                    <StageDots order={o} className="mt-0.5" />
+                  </div>
+                  <DueCell order={o} align="right" className="shrink-0" />
+                  <span onClick={e => e.stopPropagation()} className="shrink-0">
+                    <Menu items={menu(o)} trigger={() => <IconButton label={`Actions for ${o.orderId}`}><MoreHorizontal className="h-4 w-4" /></IconButton>} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Fragment>
         ))}
-      </ul>
+      </Card>
     </>
   );
 }

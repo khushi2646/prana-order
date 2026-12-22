@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Order from '@/models/Order';
 import { normalizeOrderProduct } from '@/lib/normalize';
+import { nextTempCode } from '@/lib/tempCode';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -16,6 +17,10 @@ export async function POST(request: NextRequest, { params }: Ctx) {
     if (!order) return NextResponse.json({ message: 'Order not found' }, { status: 404 });
 
     const body = await request.json() as Record<string, unknown>;
+
+    // A piece with no catalogue design yet gets a temporary T-number here; a P-number is only ever allotted in the catalogue.
+    const isTemp = body.isNewProduct === true && !body.productRef && body.isVendorProduct !== true;
+    if (isTemp) body.productCode = await nextTempCode();
 
     if (!body.productCode || body.quantity == null) {
       return NextResponse.json(

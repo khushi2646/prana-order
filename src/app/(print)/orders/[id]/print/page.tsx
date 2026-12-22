@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, Printer } from 'lucide-react';
 import { ApiError, useOrder, useProducts, useProductsFull } from '@/lib/client';
 import { canonSize, fmtDate, fmtINR, imageUrl, isOrderClosed, plural, stageMeta, type OrderProduct } from '@/lib/domain';
-import { Button, Checkbox } from '@/components/ui';
+import { Button, Checkbox } from '@/components/kit';
 import { cap, diamondSummary, goldColourList, lineImage, lineTitle, liteFor } from '@/components/order-detail/lib';
 
 export default function OrderPrintPage({ params }: { params: Promise<{ id: string }> }) {

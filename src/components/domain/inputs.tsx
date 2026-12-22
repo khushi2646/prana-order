@@ -5,7 +5,7 @@ import { cn } from '@/lib/cn';
 import { api, keys, mutate, uploadImage, useCustomShapes, useLedger } from '@/lib/client';
 import { BASE_COLOURS, BASE_SHAPES, sizeOptions } from '@/lib/catalog';
 import { canonSize } from '@/lib/domain';
-import { Combobox, Input, Select, toast } from '@/components/ui';
+import { Combobox, Input, Select, toast } from '@/components/kit';
 import { Thumb } from './Thumb';
 
 type CtlSize = 'sm' | 'md' | 'lg';
