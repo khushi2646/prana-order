@@ -1,15 +1,16 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
+import { jsonCached } from '@/lib/http';
 import connectDB from '@/lib/mongodb';
 import DiamondGauge from '@/models/DiamondGauge';
 import { backfillProductsForGauge } from '@/lib/gaugeUtils';
 
 // ── GET /api/gauge ────────────────────────────────────────────────────────────
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     await connectDB();
     const entries = await DiamondGauge.find().lean();
-    return NextResponse.json(entries);
+    return jsonCached(request, entries);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Internal server error';
     return NextResponse.json({ message }, { status: 500 });
@@ -66,9 +67,9 @@ export async function POST(request: NextRequest) {
     });
 
     // Fire-and-forget: update any existing stone lines that match
-    backfillProductsForGauge(shape, sizeStr, caratNum).catch(err =>
+    after(() => backfillProductsForGauge(shape, sizeStr, caratNum).catch(err =>
       console.error('[gauge POST] backfill failed:', err),
-    );
+    ));
 
     return NextResponse.json(entry, { status: 201 });
   } catch (err) {

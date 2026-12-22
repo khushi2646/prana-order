@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { requirePassword } from '@/lib/http';
 import { connectDiamondLedger } from '@/lib/mongodb';
 import mongoose from 'mongoose';
 
@@ -9,8 +10,11 @@ interface LedgerDoc {
 
 // ── DELETE /api/ledger/all ────────────────────────────────────────────────────
 
-export async function DELETE() {
+export async function DELETE(request: NextRequest) {
   try {
+    const body = await request.json().catch(() => ({})) as { password?: string };
+    const denied = requirePassword(body.password);
+    if (denied) return denied;
     const dlConn: mongoose.Connection = await connectDiamondLedger();
     await dlConn.collection<LedgerDoc>('data').updateOne(
       { _id: 'ledger' },

@@ -1,18 +1,14 @@
-import type { Metadata } from 'next'
-import { Inter, Playfair_Display } from 'next/font/google'
-import '../globals.css'
+import type { Metadata } from 'next';
+import '../globals.css';
+import { fontVars, themeScript } from '../fonts';
 
-const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
-const playfair = Playfair_Display({ subsets: ['latin'], variable: '--font-playfair' })
-
-export const metadata: Metadata = { title: 'Prana Order — Login' }
+export const metadata: Metadata = { title: 'Sign in · Prana Order' };
 
 export default function LoginLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${inter.variable} ${playfair.variable} h-full`}>
-      <body className="h-full bg-cream antialiased">
-        {children}
-      </body>
+    <html lang="en" className={fontVars} suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: themeScript }} /></head>
+      <body>{children}</body>
     </html>
-  )
+  );
 }

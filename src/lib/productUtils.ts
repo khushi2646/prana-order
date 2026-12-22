@@ -34,7 +34,7 @@ export function calcStoneTotals(stoneLines: IStoneLine[] = []): StoneTotals {
 
 const TRACKED_FIELDS = [
   'designNumber', 'category', 'categoryCode', 'style', 'styleCode', 'queueCode',
-  'size', 'cadImageUrl', 'rhodiumInstruction', 'status', 'remarks',
+  'size', 'cadImageUrl', 'rhodiumInstruction', 'status', 'remarks', 'lookSize',
 ] as const;
 
 const TRACKED_ARRAYS = ['additionalImages', 'stoneLines', 'versions', 'goldWeights'] as const;

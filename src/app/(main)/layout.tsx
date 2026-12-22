@@ -1,33 +1,18 @@
-import type { Metadata } from 'next';
-import { Inter, Playfair_Display } from 'next/font/google';
+import type { Metadata, Viewport } from 'next';
 import '../globals.css';
-import Sidebar from '@/components/layout/Sidebar';
+import { fontVars, themeScript } from '../fonts';
+import Providers from '@/components/shell/Providers';
+import AppShell from '@/components/shell/AppShell';
 
-const inter = Inter({
-  subsets: ['latin'],
-  weight: ['300', '400', '500', '600'],
-  variable: '--font-inter',
-});
-
-const playfair = Playfair_Display({
-  subsets: ['latin'],
-  weight: ['400', '600', '700'],
-  variable: '--font-playfair',
-});
-
-export const metadata: Metadata = {
-  title: 'Prana Order',
-  description: 'Jewellery product management',
-};
+export const metadata: Metadata = { title: { default: 'Prana Order', template: '%s · Prana Order' }, description: 'Orders, catalogue and diamond stock for Prana' };
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, themeColor: '#141513' };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${inter.variable} ${playfair.variable} h-full`}>
-      <body className="h-full bg-cream antialiased">
-        <div className="flex h-full min-h-screen">
-          <Sidebar />
-          <main className="flex-1 overflow-y-auto pt-14 md:pt-0">{children}</main>
-        </div>
+    <html lang="en" className={fontVars} suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: themeScript }} /></head>
+      <body>
+        <Providers><AppShell>{children}</AppShell></Providers>
       </body>
     </html>
   );

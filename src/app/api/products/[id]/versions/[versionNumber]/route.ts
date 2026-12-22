@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Product from '@/models/Product';
 import { calcStoneTotals } from '@/lib/productUtils';
+import { normalizeProductBody } from '@/lib/normalize';
 
 type Ctx = { params: Promise<{ id: string; versionNumber: string }> };
 
@@ -21,7 +22,7 @@ export async function PUT(request: NextRequest, { params }: Ctx) {
     const version = product.versions.find(v => v.versionNumber === vNum);
     if (!version) return NextResponse.json({ message: 'Version not found' }, { status: 404 });
 
-    const body = await request.json();
+    const body = normalizeProductBody(await request.json());
     const now  = new Date();
 
     for (const field of VERSION_SCALAR) {

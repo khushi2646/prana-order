@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Order from '@/models/Order';
+import { closeFields, normalizeOrderProduct } from '@/lib/normalize';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -30,8 +31,14 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
 
     // orderId is immutable
     delete body.orderId;
+    delete body.status; delete body.closedAt;
 
-    const updates = { ...body, updatedAt: new Date() };
+    const updates: Record<string, unknown> = { ...body, updatedAt: new Date() };
+    if (Array.isArray(body.products)) {
+      updates.products = (body.products as Record<string, unknown>[]).map(normalizeOrderProduct);
+      const current = await Order.findById(id).select('status closedAt').lean() as { status?: string; closedAt?: Date | null } | null;
+      Object.assign(updates, closeFields(updates.products as { stage?: string }[], current ?? undefined));
+    }
 
     const order = await Order.findByIdAndUpdate(
       id,

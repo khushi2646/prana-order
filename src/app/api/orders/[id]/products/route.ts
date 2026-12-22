@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Order from '@/models/Order';
+import { normalizeOrderProduct } from '@/lib/normalize';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -36,16 +37,11 @@ export async function POST(request: NextRequest, { params }: Ctx) {
       }));
     }
 
-    const product = { ...body, quantity };
+    const product = normalizeOrderProduct({ ...body, quantity });
 
-    const updated = await Order.findByIdAndUpdate(
-      id,
-      {
-        $push: { products: product },
-        $set:  { updatedAt: new Date() },
-      },
-      { new: true, runValidators: true },
-    ).lean();
+    order.products.push(product as never);
+    await order.save();
+    const updated = order.toObject();
 
     return NextResponse.json(updated);
   } catch (err) {

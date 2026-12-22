@@ -75,6 +75,7 @@ export interface IProduct extends Document {
   manufacturingRuns?: IManufacturingRun[];
   styles?: string[];
   distinctiveness?: number | null;
+  lookSize?: 'Small' | 'Medium' | 'Large' | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -175,9 +176,14 @@ const ProductSchema = new Schema<IProduct>(
 
     styles:          { type: [String], default: [] },
     distinctiveness: { type: Number, min: 1, max: 5, default: null },
+    lookSize:        { type: String, enum: ['Small', 'Medium', 'Large', null], default: null },
   },
   { timestamps: true }
 );
+
+ProductSchema.index({ createdAt: -1 });
+ProductSchema.index({ status: 1 });
+ProductSchema.index({ category: 1 });
 
 // Auto-derive queueCode from designNumber + categoryCode + styleCode when not explicitly set
 ProductSchema.pre('save', function () {

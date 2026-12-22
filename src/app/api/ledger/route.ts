@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectDiamondLedger } from '@/lib/mongodb';
 import mongoose from 'mongoose';
+import { jsonCached } from '@/lib/http';
+import { normalizeLedgerEntry } from '@/lib/normalize';
 
 interface LedgerEntry {
   id: number;
@@ -30,12 +32,12 @@ async function getLedgerDoc(dlConn: mongoose.Connection) {
 
 // ── GET /api/ledger ────────────────────────────────────────────────────────────
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const dlConn = await connectDiamondLedger();
     const doc = await getLedgerDoc(dlConn);
 
-    return NextResponse.json({
+    return jsonCached(request, {
       entries: doc?.entries ?? [],
       sizes:   doc?.sizes   ?? [],
       shapes:  doc?.shapes  ?? [],
@@ -52,7 +54,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const entry = body.entry as LedgerEntry | undefined;
+    const entry = body.entry ? normalizeLedgerEntry(body.entry as Record<string, unknown>) as unknown as LedgerEntry : undefined;
 
     if (!entry || !entry.type || !entry.shape || entry.pieces == null || entry.carats == null || !entry.date) {
       return NextResponse.json({ message: 'type, shape, pieces, carats and date are required' }, { status: 400 });

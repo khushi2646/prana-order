@@ -1,0 +1,88 @@
+'use client';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Check, ChevronDown, Plus } from 'lucide-react';
+import { cn } from '@/lib/cn';
+import { Popover } from './overlay';
+
+export interface ComboOption { value: string; label?: string; hint?: ReactNode; keywords?: string }
+
+/**
+ * Text input with a filtered suggestion list (type-ahead). Keyboard: ↑ ↓ Enter Esc, Tab accepts the highlighted row.
+ * - `allowCustom` (default true): whatever is typed is kept as the value. Set false to force a choice from the list.
+ * - `onCreate`: shows an "Add …" row when the typed text is not in the list.
+ * - `onPick`: called with the full option when one is chosen (use it to auto-fill sibling fields).
+ */
+export function Combobox({ value, onChange, options, placeholder, size = 'md', allowCustom = true, onCreate, onPick, transform, className, invalid, autoFocus, disabled, emptyText, id, inputMode }:
+  { value: string; onChange: (v: string) => void; options: (string | ComboOption)[]; placeholder?: string; size?: 'sm' | 'md' | 'lg'; allowCustom?: boolean;
+    onCreate?: (v: string) => void | Promise<void>; onPick?: (o: ComboOption) => void; transform?: (v: string) => string; className?: string; invalid?: boolean; autoFocus?: boolean; disabled?: boolean; emptyText?: string; id?: string; inputMode?: 'text' | 'decimal' | 'numeric' | 'tel' }) {
+  const opts = useMemo<ComboOption[]>(() => options.map(o => (typeof o === 'string' ? { value: o } : o)), [options]);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState<string | null>(null); // null = not typing; show the committed value
+  const [hi, setHi] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const text = query ?? (allowCustom ? value : (opts.find(o => o.value === value)?.label ?? value));
+  const filtered = useMemo(() => {
+    const q = (query ?? '').trim().toLowerCase();
+    if (!q) return opts.slice(0, 80);
+    const starts: ComboOption[] = [], has: ComboOption[] = [];
+    for (const o of opts) {
+      const hay = `${o.label ?? o.value} ${o.keywords ?? ''}`.toLowerCase();
+      if (hay.startsWith(q)) starts.push(o); else if (hay.includes(q)) has.push(o);
+    }
+    return [...starts, ...has].slice(0, 80);
+  }, [opts, query]);
+  const typed = (query ?? '').trim();
+  const canCreate = !!onCreate && !!typed && !opts.some(o => (o.label ?? o.value).toLowerCase() === typed.toLowerCase());
+  const rows = filtered.length + (canCreate ? 1 : 0);
+
+  useEffect(() => { setHi(0); }, [query, open]);
+  useEffect(() => { listRef.current?.querySelector<HTMLElement>(`[data-i="${hi}"]`)?.scrollIntoView({ block: 'nearest' }); }, [hi]);
+
+  const pick = (o: ComboOption) => { onChange(o.value); onPick?.(o); setQuery(null); setOpen(false); };
+  const create = async () => { const v = transform ? transform(typed) : typed; await onCreate?.(v); onChange(v); setQuery(null); setOpen(false); };
+  const close = () => {
+    if (query != null && !allowCustom) { const exact = opts.find(o => (o.label ?? o.value).toLowerCase() === typed.toLowerCase()); if (exact) onChange(exact.value); else if (!typed) onChange(''); }
+    setQuery(null); setOpen(false);
+  };
+
+  return (
+    <div className={cn('relative', className)}>
+      <input ref={inputRef} id={id} value={text} placeholder={placeholder} autoFocus={autoFocus} disabled={disabled} autoComplete="off" spellCheck={false} inputMode={inputMode}
+        role="combobox" aria-expanded={open} aria-autocomplete="list"
+        className={cn('control pr-7', `control-${size}`, invalid && 'control-invalid')}
+        onFocus={e => { setOpen(true); e.currentTarget.select(); }}
+        onClick={() => setOpen(true)}
+        onChange={e => { const v = transform ? transform(e.target.value) : e.target.value; setQuery(v); setOpen(true); if (allowCustom) onChange(v); }}
+        onBlur={() => { setTimeout(() => { if (document.activeElement !== inputRef.current) close(); }, 120); }}
+        onKeyDown={e => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); if (!open) setOpen(true); else setHi(h => Math.min(h + 1, rows - 1)); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => Math.max(h - 1, 0)); }
+          else if (e.key === 'Enter' && open && rows > 0 && (query != null || !allowCustom)) { e.preventDefault(); if (hi < filtered.length) pick(filtered[hi]); else void create(); }
+          else if (e.key === 'Tab' && open && query != null && filtered.length && hi < filtered.length && !allowCustom) pick(filtered[hi]);
+          else if (e.key === 'Escape' && open) { e.stopPropagation(); close(); }
+        }} />
+      <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
+      <Popover anchor={inputRef} open={open && !disabled && (rows > 0 || !!emptyText)} onClose={close} matchWidth className="!min-w-[160px]">
+        <div ref={listRef} className="max-h-64 overflow-y-auto py-1" onMouseDown={e => e.preventDefault()}>
+          {filtered.map((o, i) => (
+            <button key={o.value + i} type="button" data-i={i} onMouseEnter={() => setHi(i)} onClick={() => pick(o)}
+              className={cn('flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-base', i === hi ? 'bg-sunken' : '')}>
+              <span className="min-w-0 flex-1 truncate text-ink">{o.label ?? o.value}</span>
+              {o.hint && <span className="shrink-0 text-xs text-ink-3">{o.hint}</span>}
+              {o.value === value && <Check className="h-3.5 w-3.5 shrink-0 text-brand" />}
+            </button>
+          ))}
+          {canCreate && (
+            <button type="button" data-i={filtered.length} onMouseEnter={() => setHi(filtered.length)} onClick={() => void create()}
+              className={cn('flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-base text-brand', hi === filtered.length ? 'bg-sunken' : '')}>
+              <Plus className="h-3.5 w-3.5" /> Add “{transform ? transform(typed) : typed}”
+            </button>
+          )}
+          {rows === 0 && emptyText && <p className="px-2.5 py-2 text-sm text-ink-3">{emptyText}</p>}
+        </div>
+      </Popover>
+    </div>
+  );
+}

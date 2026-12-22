@@ -2,31 +2,79 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-}
-
-input[type="number"]::-webkit-outer-spin-button,
-input[type="number"]::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-input[type="number"] {
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-
-/* Suppress all native select chrome */
-select {
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-  cursor: pointer;
+/* Design tokens. Every colour in the app comes from these; never hard-code hex values in components. */
+:root {
+  --canvas: 247 245 240;  --surface: 255 255 255;  --raised: 255 255 255;  --sunken: 241 238 231;
+  --line: 232 227 217;    --line-strong: 212 205 192;
+  --ink: 27 26 23;        --ink-2: 84 80 72;       --ink-3: 138 132 122;
+  --brand: 63 90 81;      --brand-strong: 46 69 62; --brand-soft: 231 239 235; --brand-on: 255 255 255;
+  --gold: 168 130 44;     --gold-soft: 247 240 222;
+  --danger: 180 35 24;    --danger-soft: 253 236 234;
+  --warn: 173 93 8;       --warn-soft: 253 241 220;
+  --ok: 27 116 74;        --ok-soft: 227 244 234;
+  --info: 29 95 168;      --info-soft: 229 239 250;
+  --violet: 104 73 181;   --violet-soft: 238 233 251;
+  --shadow: 40 32 16;
   color-scheme: light;
 }
+[data-theme='dark'] {
+  --canvas: 17 18 16;     --surface: 25 27 24;     --raised: 33 35 32;      --sunken: 21 22 20;
+  --line: 43 46 42;       --line-strong: 62 66 60;
+  --ink: 237 234 227;     --ink-2: 180 176 166;    --ink-3: 125 121 112;
+  --brand: 132 176 159;   --brand-strong: 160 198 183; --brand-soft: 30 43 38; --brand-on: 15 22 19;
+  --gold: 214 177 98;     --gold-soft: 48 40 22;
+  --danger: 240 120 108;  --danger-soft: 58 26 23;
+  --warn: 236 170 86;     --warn-soft: 54 38 16;
+  --ok: 110 200 150;      --ok-soft: 22 46 34;
+  --info: 120 175 235;    --info-soft: 22 36 54;
+  --violet: 170 148 236;  --violet-soft: 38 31 60;
+  --shadow: 0 0 0;
+  color-scheme: dark;
+}
 
-/* Warm scrollbar */
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #d4cfc8; border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: #b8b0a6; }
+@layer base {
+  html { -webkit-text-size-adjust: 100%; text-rendering: optimizeLegibility; }
+  body { @apply bg-canvas text-ink font-sans text-base antialiased; font-feature-settings: 'cv11', 'ss01'; }
+  ::selection { background: rgb(var(--brand) / 0.22); }
+  input[type='number']::-webkit-outer-spin-button, input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
+  select { -webkit-appearance: none; appearance: none; }
+  :focus-visible { outline: 2px solid rgb(var(--brand) / 0.55); outline-offset: 2px; border-radius: 6px; }
+  input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+  * { scrollbar-width: thin; scrollbar-color: rgb(var(--line-strong)) transparent; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: rgb(var(--line-strong)); border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+}
+
+@layer components {
+  /* Form control base, shared by Input / Select / Textarea / Combobox */
+  .control {
+    @apply w-full rounded-md border border-line-strong bg-surface px-2.5 text-base text-ink placeholder:text-ink-3/80 shadow-xs transition-[border-color,box-shadow] duration-100;
+    @apply hover:border-ink-3/60 focus:border-brand focus:shadow-focus focus:outline-none disabled:cursor-not-allowed disabled:bg-sunken disabled:text-ink-3;
+  }
+  .control-sm { @apply h-7 px-2 text-sm; }
+  .control-md { @apply h-9; }
+  .control-lg { @apply h-10 text-md; }
+  .control-invalid { @apply border-danger focus:border-danger; }
+  .label { @apply mb-1 block text-xs font-medium text-ink-2; }
+  .eyebrow { @apply text-2xs font-semibold uppercase tracking-[0.08em] text-ink-3; }
+  .card { @apply rounded-lg bg-surface shadow-card; }
+  .num { @apply tabular-nums; font-feature-settings: 'tnum', 'cv11'; }
+  .code { @apply font-mono text-[0.92em] tracking-tight; }
+  .skeleton { @apply relative overflow-hidden rounded bg-sunken; }
+  .skeleton::after { content: ''; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, rgb(var(--surface) / 0.7), transparent); animation: shimmer 1.2s infinite; }
+  /* Data table */
+  .table { @apply w-full border-separate border-spacing-0 text-sm; }
+  .table th { @apply sticky top-0 z-10 whitespace-nowrap border-b border-line bg-sunken px-3 py-2 text-left text-2xs font-semibold uppercase tracking-[0.06em] text-ink-3; }
+  .table td { @apply border-b border-line px-3 py-2 align-middle text-ink; }
+  .table tbody tr:last-child td { @apply border-b-0; }
+  .table tbody tr { @apply transition-colors; }
+  .table tbody tr:hover td { @apply bg-sunken/60; }
+  .table .r { @apply text-right tabular-nums; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+@media print { .no-print { display: none !important; } body { background: #fff; } }

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Order from '@/models/Order';
+import Product from '@/models/Product';
+import { normalizeLines } from '@/lib/normalize';
 
 type Ctx = { params: Promise<{ id: string; productIndex: string }> };
 
@@ -21,6 +23,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
 
     const body = await request.json() as Record<string, unknown>;
     const product = order.products[idx] as Record<string, unknown>;
+    const previousStage = product.stage;
 
     // Merge patch fields into the product in memory
     for (const [key, val] of Object.entries(body)) {
@@ -30,7 +33,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
     // Recalculate totalPieces if stoneLines or quantity changed
     const quantity = Number(product.quantity);
     if (Array.isArray(product.stoneLines) && quantity > 0) {
-      product.stoneLines = (product.stoneLines as Record<string, unknown>[]).map(sl => ({
+      product.stoneLines = normalizeLines(product.stoneLines as Record<string, unknown>[]).map(sl => ({
         ...sl,
         totalPieces:
           sl.piecesPerUnit != null
@@ -44,20 +47,20 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
     order.markModified('products');
     await order.save();
 
-    // Fire-and-forget: log a manufacturing run when a product enters the manufacturing stage
-    if (body.stage === 'manufacturing' && product.productRef) {
-      const origin = request.nextUrl.origin;
-      fetch(`${origin}/api/products/${product.productRef}/manufacturing-runs`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({
-          orderId:      order.orderId,
-          orderMongoId: order._id,
-          productCode:  product.productCode,
-        }),
-      }).catch(err => {
-        console.error('Failed to log manufacturing run:', err);
-      });
+    // Log a manufacturing run on the catalogue product the first time this line enters manufacturing.
+    if (body.stage === 'manufacturing' && previousStage !== 'manufacturing' && product.productRef) {
+      try {
+        const cat = await Product.findById(product.productRef).select('manufacturingRuns');
+        if (cat) {
+          const runs = cat.manufacturingRuns ?? [];
+          const already = runs.some(r => String(r.orderMongoId) === String(order._id) && r.productCode === product.productCode);
+          if (!already) {
+            await Product.updateOne({ _id: cat._id }, { $push: { manufacturingRuns: {
+              runNumber: runs.length + 1, orderId: order.orderId, orderMongoId: order._id, productCode: product.productCode,
+            } } });
+          }
+        }
+      } catch (err) { console.error('Failed to log manufacturing run:', err); }
     }
 
     return NextResponse.json(order);

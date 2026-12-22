@@ -3,6 +3,7 @@ import type { SortOrder } from 'mongoose';
 import connectDB from '@/lib/mongodb';
 import Product from '@/models/Product';
 import { calcStoneTotals } from '@/lib/productUtils';
+import { normalizeProductBody } from '@/lib/normalize';
 
 // ── GET /api/products ─────────────────────────────────────────────────────────
 
@@ -66,7 +67,7 @@ export async function POST(request: NextRequest) {
     await connectDB();
 
     const body = await request.json();
-    const { changelog: _ignored, ...data } = body;
+    const { changelog: _ignored, ...data } = normalizeProductBody(body);
 
     if (data.stoneLines) Object.assign(data, calcStoneTotals(data.stoneLines));
 

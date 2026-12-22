@@ -31,6 +31,7 @@ const OrderProductSchema = new Schema(
     vendorDesignCode:         { type: String, default: null },
     vendorReferenceImageUrl:  { type: String, default: null },
     vendorFollowUps:          { type: [{ date: Date, notes: String }], default: [] },
+    isCancelled:              { type: Boolean, default: false },
   },
   { _id: false },
 );
@@ -60,9 +61,13 @@ const OrderSchema = new Schema({
   remarks:      { type: String },
   followUps:    [FollowUpSchema],
   products:     [OrderProductSchema],
+  status:       { type: String, enum: ['open', 'closed'], default: 'open' },
+  closedAt:     { type: Date, default: null },
   createdAt:    { type: Date, default: Date.now },
   updatedAt:    { type: Date, default: Date.now },
 });
+
+OrderSchema.index({ createdAt: -1 });
 
 // ── Validators ────────────────────────────────────────────────────────────────
 
@@ -75,6 +80,11 @@ OrderSchema.pre('save', function () {
       throw new Error('Maximum 5 vendor follow-ups allowed per product');
     }
   }
+  // Auto-close / reopen
+  const live = (this.products as unknown as Array<{ stage?: string; isCancelled?: boolean }>).filter(p => !p.isCancelled);
+  const closed = live.length > 0 && live.every(p => p.stage === 'order_received');
+  if (closed && this.status !== 'closed') { this.status = 'closed'; this.closedAt = new Date(); }
+  if (!closed && this.status !== 'open') { this.status = 'open'; this.closedAt = null; }
   this.updatedAt = new Date();
 });
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Product from '@/models/Product';
 import { calcStoneTotals, buildChangelog } from '@/lib/productUtils';
+import { normalizeProductBody } from '@/lib/normalize';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -35,7 +36,7 @@ export async function PUT(request: NextRequest, { params }: Ctx) {
     if (!existing) return NextResponse.json({ message: 'Product not found' }, { status: 404 });
 
     const body = await request.json();
-    const { changelog: _ignored, ...updates } = body;
+    const { changelog: _ignored, ...updates } = normalizeProductBody(body);
 
     // Recalculate stone totals server-side whenever stoneLines are included
     if ('stoneLines' in updates) Object.assign(updates, calcStoneTotals(updates.stoneLines));

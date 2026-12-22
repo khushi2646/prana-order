@@ -3,13 +3,16 @@ import connectDB from '@/lib/mongodb';
 import Order from '@/models/Order';
 import Product from '@/models/Product';
 import DiamondGauge from '@/models/DiamondGauge';
+import { requirePassword } from '@/lib/http';
 
 const ALLOWED = ['orders', 'products', 'diamond_gauge'] as const;
 type Collection = typeof ALLOWED[number];
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json() as { collection?: string };
+    const body = await request.json() as { collection?: string; password?: string };
+    const denied = requirePassword(body.password);
+    if (denied) return denied;
     const collection = body.collection as Collection;
 
     if (!ALLOWED.includes(collection)) {
