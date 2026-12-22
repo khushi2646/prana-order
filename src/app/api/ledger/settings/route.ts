@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectDiamondLedger } from '@/lib/mongodb';
 import mongoose from 'mongoose';
+import { canonSize } from '@/lib/domain';
 
 const DEFAULT_SHAPES = ['ROUND', 'PRINCESS', 'PEAR', 'OVAL', 'MARQUISE', 'HEART', 'CUSHION', 'EMERALD', 'TRILLION', 'RADIANT', 'LOZENGE', 'BAGUETTE'];
 const DEFAULT_COLOURS = ['WHITE', 'YELLOW', 'PINK', 'BLUE', 'GREEN', 'BROWN', 'BLACK'];
@@ -40,7 +41,11 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const { field, action, value } = await request.json();
+    const { field, action, value: sent } = await request.json();
+    // New values are stored tidy: sizes in the one standard format, shapes and colours upper-case.
+    // Removing uses the value exactly as stored, so older untidy values can still be removed.
+    const typed = typeof sent === 'string' ? sent.trim() : '';
+    const value = action !== 'add' ? typed : field === 'sizes' ? canonSize(null, typed) : typed.toUpperCase();
 
     if (!field || !action || !value) {
       return NextResponse.json({ message: 'field, action and value are required' }, { status: 400 });

@@ -1,36 +1,37 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Prana Order
 
-## Getting Started
+Orders, the design catalogue and diamond stock for the Prana workshop.
+Next.js 16 (App Router) · React 19 · Tailwind v3 · MongoDB (mongoose) · SWR.
 
-First, run the development server:
+## Run locally
 
 ```bash
+npm install
+# .env.local
+#   MONGODB_URI=...        (direct shard connection string, not SRV)
+#   APP_PASSWORD=...       (the sign-in password)
+#   SESSION_SECRET=...     (optional; derived from APP_PASSWORD when missing)
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`node scripts/seed-dev.mjs` fills a **local** MongoDB with sample orders and ledger entries (it refuses to run against anything that is not localhost).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## How it is put together
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- `docs/REVAMP.md` — design system, data layer and conventions. Read it before changing a screen.
+- `src/lib/domain.ts` — shared types and rules (canonical stone sizes, stock matching, order closing).
+- `src/lib/client.ts` — data hooks; all screens read through one cached layer.
+- `src/components/ui` — buttons, inputs, drawers, dialogs, toasts. `src/components/domain` — stone inputs, product picker, badges.
+- `src/proxy.ts` — everything except `/login` needs a signed session cookie.
 
-## Learn More
+## December 2026 data migration
 
-To learn more about Next.js, take a look at the following resources:
+Stone sizes are stored in one format (two decimals, longer side first except round) and orders carry an open/closed status.
+New writes already follow this. Existing records need the one-off script:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+node scripts/migrate-2026-12.mjs            # dry run: shows what would change and stock totals before/after
+node scripts/migrate-2026-12.mjs --apply    # writes; saves a JSON backup of the ledger first
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+It stops without writing if stock totals would change. The app compares sizes in the canonical form either way, so it works before and after the migration.

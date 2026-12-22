@@ -28,12 +28,11 @@ export function ProductPicker({ onPick, exclude, autoFocus = true, placeholder =
     }
     return [...starts, ...rest].slice(0, limit);
   }, [data, q, exclude, limit, filter]);
-  useEffect(() => { setHi(0); }, [q]);
   useEffect(() => { listRef.current?.querySelector<HTMLElement>(`[data-i="${hi}"]`)?.scrollIntoView({ block: 'nearest' }); const p = results[hi]; if (p) prefetchProduct(p._id); }, [hi, results]);
 
   return (
     <div className={className}>
-      <Input autoFocus={autoFocus} prefix={<Search />} value={q} placeholder={placeholder} onChange={e => setQ(e.target.value)}
+      <Input autoFocus={autoFocus} prefix={<Search />} value={q} placeholder={placeholder} onChange={e => { setQ(e.target.value); setHi(0); }}
         onKeyDown={e => {
           if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => Math.min(h + 1, results.length - 1)); }
           else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => Math.max(h - 1, 0)); }

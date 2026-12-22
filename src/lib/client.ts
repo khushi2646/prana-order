@@ -1,7 +1,7 @@
 'use client';
 // Browser data layer. Every screen reads through these hooks, so data is fetched once, shared between
 // screens, shown instantly from cache (including after a reload) and refreshed quietly in the background.
-import useSWR, { mutate as globalMutate, preload, type SWRConfiguration } from 'swr';
+import useSWR, { mutate as swrGlobalMutate, type SWRConfiguration, type ScopedMutator } from 'swr';
 import { useMemo } from 'react';
 import type { GaugeEntry, LedgerData, Order, Product, ProductLite, StockGroup, Customer } from '@/lib/domain';
 import { buildStock, customersFrom } from '@/lib/domain';
@@ -29,6 +29,12 @@ export async function api<T = unknown>(url: string, init?: { method?: string; bo
 }
 export const fetcher = <T,>(url: string) => api<T>(url);
 
+// The app uses its own (persisted) SWR cache, so cache writes must go through the mutate bound to that cache.
+// <Providers> registers it at startup; every helper below uses it.
+let bound: ScopedMutator | null = null;
+export function bindMutate(m: ScopedMutator) { bound = m; }
+const globalMutate: ScopedMutator = ((...args: Parameters<ScopedMutator>) => (bound ?? swrGlobalMutate)(...args)) as ScopedMutator;
+
 // ── Cache keys ────────────────────────────────────────────────────────────────
 
 export const keys = {
@@ -45,12 +51,14 @@ export const keys = {
 /** Keys kept in localStorage so the app paints with data immediately on the next visit. */
 const PERSISTED = new Set<string>([keys.orders, keys.products, keys.gauge, keys.ledger, keys.categoryStyles, keys.shapes]);
 const STORE = 'prana-cache-v1';
+let cleared = false;
 
 export function persistentCache(): Map<string, unknown> {
   const map = new Map<string, unknown>();
   if (typeof window === 'undefined') return map;
   try { for (const [k, v] of JSON.parse(localStorage.getItem(STORE) || '[]') as [string, unknown][]) map.set(k, v); } catch { /* ignore a corrupt cache */ }
   const save = () => {
+    if (cleared) return;
     try {
       const out: [string, unknown][] = [];
       for (const k of PERSISTED) { const v = map.get(k) as { data?: unknown } | undefined; if (v?.data !== undefined) out.push([k, { data: v.data }]); }
@@ -62,7 +70,8 @@ export function persistentCache(): Map<string, unknown> {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
   return map;
 }
-export function clearPersistentCache() { try { localStorage.removeItem(STORE); } catch { /* ignore */ } }
+/** Forget everything saved on this device (stays cleared until the page reloads). */
+export function clearPersistentCache() { cleared = true; try { localStorage.removeItem(STORE); } catch { /* ignore */ } }
 
 export const swrDefaults: SWRConfiguration = {
   fetcher, keepPreviousData: true, revalidateOnFocus: true, revalidateIfStale: true, dedupingInterval: 3000,
@@ -127,8 +136,17 @@ export function useCustomers(): Customer[] {
 
 // ── Prefetch & refresh ────────────────────────────────────────────────────────
 
-/** Warm the cache, e.g. onMouseEnter of a link, so the next screen opens instantly. */
-export function prefetch(url: string) { try { void preload(url, fetcher); } catch { /* ignore */ } }
+/**
+ * Warm the cache, e.g. onMouseEnter of a link, so the next screen opens instantly.
+ * Fetches straight into the cache (not SWR `preload`, whose parked result could be replayed later as a stale answer).
+ */
+const warmed = new Map<string, number>();
+export function prefetch(url: string) {
+  const now = Date.now();
+  if (now - (warmed.get(url) ?? 0) < 5000) return;
+  warmed.set(url, now);
+  api(url).then(data => globalMutate(url, data, { revalidate: false })).catch(() => { warmed.delete(url); });
+}
 export const prefetchOrder = (id: string) => prefetch(keys.order(id));
 export const prefetchProduct = (id: string) => prefetch(keys.product(id));
 

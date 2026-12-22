@@ -181,7 +181,10 @@ export function Popover({ anchor, open, onClose, children, align = 'start', matc
       left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
       setPos({ top: up ? r.top - h - 4 : r.bottom + 4, left, width: r.width, up });
     };
-    place(); const raf = requestAnimationFrame(place);
+    // Keep re-measuring briefly: the anchor may still be sliding in with a drawer.
+    place(); let raf = 0; const t0 = performance.now();
+    const tick = () => { place(); if (performance.now() - t0 < 400) raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
     window.addEventListener('scroll', place, true); window.addEventListener('resize', place);
     return () => { cancelAnimationFrame(raf); window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); };
   }, [open, anchor, align]);

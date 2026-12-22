@@ -37,7 +37,7 @@ export function StoneSizeInput({ shape, value, onChange, size = 'md', className,
   const ph = placeholder ?? ((shape || '').toUpperCase() === 'ROUND' ? '1.20' : '5.00X3.00');
   if (suggestions?.length) {
     return <Combobox value={value} onChange={v => onChange(v)} onPick={o => onChange(canonSize(shape, o.value))} options={suggestions} size={size} className={className} placeholder={ph} invalid={invalid} inputMode="decimal"
-      transform={v => v.toUpperCase()} />;
+      transform={v => v.toUpperCase()} onCommit={v => { const c = canonSize(shape, v); if (c !== v) onChange(c); }} />;
   }
   return <Input value={value} size={size} className={cn('num', className)} placeholder={ph} invalid={invalid} inputMode="decimal"
     onChange={e => onChange(e.target.value.toUpperCase())} onBlur={e => { const c = canonSize(shape, e.target.value); if (c !== e.target.value) onChange(c); }} />;

@@ -33,7 +33,12 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
     // Recalculate totalPieces if stoneLines or quantity changed
     const quantity = Number(product.quantity);
     if (Array.isArray(product.stoneLines) && quantity > 0) {
-      product.stoneLines = normalizeLines(product.stoneLines as Record<string, unknown>[]).map(sl => ({
+      // Work on plain objects: spreading a mongoose sub-document drops its fields, which used to wipe `totalPieces`.
+      const plain = (product.stoneLines as unknown[]).map(sl => {
+        const doc = sl as { toObject?: () => Record<string, unknown> };
+        return typeof doc?.toObject === 'function' ? doc.toObject() : (sl as Record<string, unknown>);
+      });
+      product.stoneLines = normalizeLines(plain).map(sl => ({
         ...sl,
         totalPieces:
           sl.piecesPerUnit != null

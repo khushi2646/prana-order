@@ -35,12 +35,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const { data: orders } = useOrders();
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
-  const [mobile, setMobile] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [mobilePath, setMobilePath] = useState<string | null>(null); // menu is open only for the page it was opened on
+  const mobile = mobilePath === pathname;
+  const setMobile = (open: boolean) => setMobilePath(open ? pathname : null);
+  const [collapsedPref, setCollapsedPref] = useState<boolean | null>(null);
+  const collapsed = collapsedPref ?? (mounted ? getPref('sidebar-collapsed', false) : false);
   const pending = useRef<{ k: string; t: number } | null>(null);
 
-  useEffect(() => { setCollapsed(getPref('sidebar-collapsed', false)); }, []);
-  useEffect(() => { setMobile(false); }, [pathname]);
 
   const counts = useMemo(() => {
     const open = (orders ?? []).filter(o => !isOrderClosed(o));
@@ -78,7 +79,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <div className={cn('flex h-[60px] shrink-0 items-center border-b border-white/[0.07]', slim ? 'justify-center' : 'justify-between px-4')}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {!slim && <Link href="/" aria-label="Dashboard"><img src="/prana_logo.png" alt="Prana" className="h-6 w-auto" /></Link>}
-        <button type="button" onClick={() => { setCollapsed(c => { setPref('sidebar-collapsed', !c); return !c; }); }} title={slim ? 'Expand sidebar' : 'Collapse sidebar'}
+        <button type="button" onClick={() => { setPref('sidebar-collapsed', !collapsed); setCollapsedPref(!collapsed); }} title={slim ? 'Expand sidebar' : 'Collapse sidebar'}
           className="hidden h-7 w-7 items-center justify-center rounded-md text-white/40 hover:bg-white/[0.06] hover:text-white md:flex">
           {slim ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </button>
@@ -152,7 +153,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
       <main id="main" className="min-w-0 flex-1 overflow-y-auto pt-12 md:pt-0">{mounted ? children : null}</main>
 
-      <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      {palette && <CommandPalette onClose={() => setPalette(false)} />}
       <Modal open={help} onClose={() => setHelp(false)} title="Keyboard shortcuts" width="sm">
         <ul className="space-y-2">
           {SHORTCUTS.map(([ks, label]) => (

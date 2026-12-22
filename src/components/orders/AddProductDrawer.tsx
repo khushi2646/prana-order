@@ -1,129 +1,76 @@
 'use client';
+// Add a product to an order, or edit a line that is already on it.
+// Products exist in the catalogue before they are ordered: this drawer only picks an existing catalogue product
+// (then one of its versions) or records a vendor piece. It never creates a catalogue product or allots a design number.
+import { useMemo, useState } from 'react';
+import Link from 'next/link';
+import { ArrowLeft, Check, CheckCircle2, ExternalLink, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { cn } from '@/lib/cn';
+import { api, getPref, setPref, setProduct, useGauge, useProduct, useProducts } from '@/lib/client';
+import { GOLD_CARATS, GOLD_COLOURS } from '@/lib/catalog';
+import { STAGES, canonSize, fmtCt, fmtG, lookupGaugeBySize, plural,
+  type GoldWeights, type Order, type OrderProduct, type OrderStoneLine, type Product, type ProductLite, type ProductVersion, type Stage, type StoneLine } from '@/lib/domain';
+import { Button, Chip, Drawer, ErrorNote, Field, IconButton, Input, Menu, Segmented, Select, Skeleton, Textarea, toast } from '@/components/ui';
+import { ColourInput, ImageField, ProductPicker, ProductSizeInput, ShapeInput, StatusBadge, StoneSizeInput, Thumb } from '@/components/domain';
+import { FieldGroup } from '@/components/order-detail/FieldGroup';
+import { addLine, patchLine } from '@/components/order-detail/actions';
+import { cap, goldColourList, isLegacyLine, liteFor, lineTitle } from '@/components/order-detail/lib';
 
-import { useState, useEffect, useRef } from 'react';
-import { useRouter } from 'next/navigation';
-import ShapeComboInput from '@/components/ShapeComboInput';
+type Carat = '9kt' | '14kt' | '18kt';
+type Mode = 'catalogue' | 'vendor';
+/** 'base' = the design as saved (V1) · a number = that saved version · 'new' = save a new version with this order line */
+type VersionPick = 'base' | 'new' | number;
+interface Row { shape: string; size: string; colour: string; pcs: string; stoneType?: string }
 
-// ── Types ─────────────────────────────────────────────────────────────────────
+const GOLD_PREF = 'order.line.gold';
+const CARAT_KEY: Record<Carat, keyof GoldWeights> = { '9kt': 'nineKt', '14kt': 'fourteenKt', '18kt': 'eighteenKt' };
+const EMPTY_ROW: Row = { shape: '', size: '', colour: 'WHITE', pcs: '' };
 
-interface VersionStoneLine {
-  shape?: string; size?: string; colour?: string; count?: number;
-}
+const fromCatalogue = (lines: StoneLine[] = []): Row[] =>
+  lines.map(l => ({ shape: (l.shape ?? '').toUpperCase(), size: l.size ? canonSize(l.shape, l.size) : '', colour: (l.colour ?? '').toUpperCase() || 'WHITE', pcs: l.count != null ? String(l.count) : '', stoneType: l.stoneType }));
+const fromOrderLine = (lines: OrderStoneLine[] = []): Row[] =>
+  lines.map(l => ({ shape: (l.shape ?? '').toUpperCase(), size: l.size ? canonSize(l.shape, l.size) : '', colour: (l.colour ?? '').toUpperCase() || 'WHITE', pcs: l.piecesPerUnit != null ? String(l.piecesPerUnit) : '' }));
+const filled = (r: Row) => !!(r.shape.trim() || r.size.trim() || r.pcs);
+const pcsOf = (r: Row) => { const n = parseInt(r.pcs, 10); return Number.isFinite(n) && n >= 0 ? n : undefined; };
+/** Rows as stored on the order: canonical size, totals = pieces per unit × quantity. */
+const toOrderLines = (rows: Row[], qty: number): OrderStoneLine[] => rows.filter(filled).map(r => {
+  const shape = r.shape.trim().toUpperCase(), per = pcsOf(r);
+  return { shape: shape || undefined, size: r.size.trim() ? canonSize(shape, r.size) : undefined, colour: r.colour.trim().toUpperCase() || 'WHITE', piecesPerUnit: per, totalPieces: per != null && qty > 0 ? per * qty : undefined };
+});
+const versionLabel = (v: ProductVersion) => `V${v.versionNumber}${v.name ? ` · ${v.name}` : ''}${v.size ? ` (${v.size})` : ''}`;
+const weightsText = (gw?: GoldWeights) => GOLD_CARATS.map(c => [c, gw?.[CARAT_KEY[c]]] as const).filter(([, w]) => w != null && w > 0).map(([c, w]) => `${c} ${fmtG(w)}`).join(' · ');
 
-interface ProductVersion {
-  _id: string; versionNumber: number; name?: string; size?: string;
-  stoneLines?: VersionStoneLine[];
-}
+// ── Stone lines for an order line ─────────────────────────────────────────────
 
-interface CatalogueProduct {
-  _id:          string;
-  designNumber: string;
-  category?:    string;
-  style?:       string;
-  stoneLines?:  VersionStoneLine[];
-  versions?:    ProductVersion[];
-}
-
-interface LocalStoneLine {
-  shape: string; size: string; colour: string; piecesPerUnit: string;
-}
-
-type Stage       = 'cad' | 'diamond_procurement' | 'assorting' | 'manufacturing' | 'order_received';
-type VersionMode = 'base' | 'existing' | 'new';
-
-interface FormState {
-  productCode:           string;
-  isNewProduct:          boolean;
-  newProductDescription: string;
-  quantity:              string;
-  goldColours:           string[];
-  goldCarat:             string;
-  findings:              string;
-  stoneLines:            LocalStoneLine[];
-  stage:                 Stage;
-  remarks:               string;
-}
-
-// ── Constants ─────────────────────────────────────────────────────────────────
-
-const EMPTY_FORM: FormState = {
-  productCode: '', isNewProduct: false, newProductDescription: '',
-  quantity: '1', goldColours: [], goldCarat: '', findings: '', stoneLines: [], stage: 'cad', remarks: '',
-};
-
-const EMPTY_SL: LocalStoneLine = { shape: '', size: '', colour: 'WHITE', piecesPerUnit: '' };
-
-const STAGES: { value: Stage; label: string }[] = [
-  { value: 'cad',                 label: 'CAD'           },
-  { value: 'diamond_procurement', label: 'Procurement'   },
-  { value: 'assorting',           label: 'Assorting'     },
-  { value: 'manufacturing',       label: 'Manufacturing' },
-  { value: 'order_received',      label: 'Received'      },
-];
-
-const inp = 'w-full px-3 py-2 text-sm bg-white border border-[#ddd5c8] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#456158]/20 focus:border-[#456158] transition-colors placeholder-[#6b6560]/50 text-[#1a1a1a]';
-const slabel = 'block text-xs font-semibold text-[#6b6560] uppercase tracking-wider';
-
-// ── Shared stone lines table ───────────────────────────────────────────────────
-
-function StoneLinesTable({ lines, qty, onChange }: {
-  lines:    LocalStoneLine[];
-  qty:      number;
-  onChange: (l: LocalStoneLine[]) => void;
-}) {
-  function upd(i: number, field: keyof LocalStoneLine, val: string) {
-    onChange(lines.map((sl, idx) => idx === i ? { ...sl, [field]: val } : sl));
-  }
+function StoneRows({ rows, qty, onChange }: { rows: Row[]; qty: number; onChange: (rows: Row[]) => void }) {
+  const patch = (i: number, p: Partial<Row>) => onChange(rows.map((r, idx) => (idx === i ? { ...r, ...p } : r)));
+  const add = () => { const last = rows[rows.length - 1]; onChange([...rows, { ...EMPTY_ROW, shape: last?.shape ?? '', colour: last?.colour || 'WHITE', stoneType: last?.stoneType }]); };
+  const perUnit = rows.reduce((n, r) => n + (pcsOf(r) ?? 0), 0);
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <span className={slabel}>Stone Lines</span>
-        <button type="button" onClick={() => onChange([...lines, { ...EMPTY_SL }])}
-          className="text-xs text-[#456158] font-semibold hover:underline">+ Add Row</button>
-      </div>
-      {lines.length > 0 && (
-        <div className="rounded-lg border border-[#e8e0d4] overflow-hidden">
-          <table className="w-full text-xs">
+    <div>
+      {rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-line">
+          <table className="w-full min-w-[520px] border-separate border-spacing-0 text-sm">
             <thead>
-              <tr className="bg-[#f8f5f0] text-[#6b6560]">
-                <th className="px-2 py-1.5 text-left font-semibold">Shape</th>
-                <th className="px-2 py-1.5 text-left font-semibold">Size</th>
-                <th className="px-2 py-1.5 text-left font-semibold">Colour</th>
-                <th className="px-2 py-1.5 text-right font-semibold">Per Unit</th>
-                <th className="px-2 py-1.5 text-right font-semibold">Total</th>
-                <th className="px-1 py-1.5" />
+              <tr className="bg-sunken text-left text-2xs font-semibold uppercase tracking-[0.06em] text-ink-3">
+                <th className="px-2 py-1.5">Shape</th><th className="px-2 py-1.5">Size (mm)</th><th className="px-2 py-1.5">Colour</th>
+                <th className="px-2 py-1.5 text-right">Per piece</th><th className="px-2 py-1.5 text-right">Total</th><th className="w-9" />
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#f0ebe3]">
-              {lines.map((sl, i) => {
-                const total = sl.piecesPerUnit && qty > 0 ? parseInt(sl.piecesPerUnit) * qty : null;
+            <tbody>
+              {rows.map((r, i) => {
+                const per = pcsOf(r);
                 return (
                   <tr key={i}>
-                    <td className="px-1 py-1">
-                      <ShapeComboInput value={sl.shape} onChange={v => upd(i, 'shape', v)} placeholder="ROUND" />
+                    <td className="border-t border-line p-1"><ShapeInput size="sm" className="min-w-[116px]" value={r.shape} onChange={v => patch(i, { shape: v })} /></td>
+                    <td className="border-t border-line p-1"><StoneSizeInput size="sm" className="w-[104px]" shape={r.shape} value={r.size} onChange={v => patch(i, { size: v })} /></td>
+                    <td className="border-t border-line p-1"><ColourInput size="sm" className="min-w-[100px]" value={r.colour} onChange={v => patch(i, { colour: v })} /></td>
+                    <td className="border-t border-line p-1">
+                      <Input size="sm" type="number" min={0} step={1} inputMode="numeric" className="num ml-auto w-[68px] text-right" placeholder="0" value={r.pcs} onChange={e => patch(i, { pcs: e.target.value })}
+                        onKeyDown={e => { if (e.key === 'Enter' && i === rows.length - 1) { e.preventDefault(); add(); } }} />
                     </td>
-                    <td className="px-1 py-1">
-                      <input className="w-full px-1.5 py-1 text-xs border border-[#ddd5c8] rounded focus:outline-none focus:border-[#456158]"
-                        placeholder="1.30" value={sl.size} onChange={e => upd(i, 'size', e.target.value)} />
-                    </td>
-                    <td className="px-1 py-1">
-                      <input className="w-full px-1.5 py-1 text-xs border border-[#ddd5c8] rounded focus:outline-none focus:border-[#456158]"
-                        placeholder="WHITE" value={sl.colour} onChange={e => upd(i, 'colour', e.target.value)} />
-                    </td>
-                    <td className="px-1 py-1">
-                      <input className="w-14 px-1.5 py-1 text-xs border border-[#ddd5c8] rounded focus:outline-none focus:border-[#456158] text-right"
-                        type="number" min={0} placeholder="0" value={sl.piecesPerUnit}
-                        onChange={e => upd(i, 'piecesPerUnit', e.target.value)} />
-                    </td>
-                    <td className="px-2 py-1 text-right font-semibold text-[#456158]">{total ?? '—'}</td>
-                    <td className="px-1 py-1 text-center">
-                      <button type="button" onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
-                        className="text-red-400 hover:text-red-600">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-3.5 h-3.5">
-                          <path strokeLinecap="round" d="M6 6l12 12M6 18L18 6" />
-                        </svg>
-                      </button>
-                    </td>
+                    <td className="num border-t border-line px-2 py-1 text-right font-semibold text-ink">{per != null && qty > 0 ? per * qty : '—'}</td>
+                    <td className="border-t border-line p-1"><IconButton label="Remove stone line" variant="danger-ghost" onClick={() => onChange(rows.filter((_, idx) => idx !== i))}><Trash2 className="h-3.5 w-3.5" /></IconButton></td>
                   </tr>
                 );
               })}
@@ -131,843 +78,326 @@ function StoneLinesTable({ lines, qty, onChange }: {
           </table>
         </div>
       )}
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+        <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={add}>Add stone line</Button>
+        {perUnit > 0 && <p className="num text-sm text-ink-2">{perUnit} pcs per piece × {qty || 0} = <b className="font-semibold text-ink">{perUnit * (qty || 0)} pcs</b></p>}
+      </div>
     </div>
   );
 }
 
-// ── Helper: map product/version stone lines to local format ───────────────────
+function QuantityInput({ value, onChange, invalid, autoFocus }: { value: string; onChange: (v: string) => void; invalid?: boolean; autoFocus?: boolean }) {
+  const n = parseInt(value, 10) || 0;
+  return (
+    <div className="flex items-center gap-1">
+      <IconButton label="One less" size="md" variant="secondary" disabled={n <= 1} onClick={() => onChange(String(Math.max(1, n - 1)))}><Minus className="h-4 w-4" /></IconButton>
+      <Input type="number" min={1} step={1} inputMode="numeric" invalid={invalid} autoFocus={autoFocus} className="num w-16 text-center" value={value} onChange={e => onChange(e.target.value)} onFocus={e => e.currentTarget.select()} />
+      <IconButton label="One more" size="md" variant="secondary" onClick={() => onChange(String(n + 1))}><Plus className="h-4 w-4" /></IconButton>
+    </div>
+  );
+}
 
-function toLocalLines(lines?: VersionStoneLine[]): LocalStoneLine[] {
-  return (lines ?? []).map(sl => ({
-    shape:         sl.shape  ?? '',
-    size:          sl.size   ?? '',
-    colour:        sl.colour ?? 'WHITE',
-    piecesPerUnit: sl.count != null ? String(sl.count) : '',
-  }));
+/** The chosen catalogue product, shown back for confirmation. */
+function ProductSummary({ lite, full, version, onChange }: { lite: ProductLite; full?: Product; version?: ProductVersion; onChange?: () => void }) {
+  const size = version?.size || lite.size;
+  const weights = weightsText(version?.goldWeights && weightsText(version.goldWeights) ? version.goldWeights : lite.goldWeights);
+  const dPcs = version ? version.totalDiamondPcs : lite.totalDiamondPcs, dCt = version ? version.totalDiamondWeight : lite.totalDiamondWeight;
+  return (
+    <div className="flex gap-3 rounded-lg border border-line bg-sunken/40 p-3">
+      <Thumb src={lite.cadImageUrl || lite.referenceImageUrl} size={240} className="h-20 w-20 rounded-md border border-line" />
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="code text-md font-semibold text-ink">{lite.designNumber}</span>
+          <StatusBadge status={lite.status} />
+          <Link href={`/products/${lite._id}`} target="_blank" className="inline-flex items-center gap-1 text-xs text-ink-3 hover:text-brand"><ExternalLink className="h-3 w-3" />Open</Link>
+        </p>
+        <p className="mt-0.5 truncate text-sm text-ink-2">{[lite.category, lite.style].filter(Boolean).join(' · ') || 'No category yet'}</p>
+        <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+          <dt className="text-ink-3">Size</dt><dd className="truncate text-ink-2">{size || '—'}</dd>
+          <dt className="text-ink-3">Gold</dt><dd className="num truncate text-ink-2">{weights || '—'}</dd>
+          <dt className="text-ink-3">Diamonds</dt><dd className="num truncate text-ink-2">{dPcs ? `${dPcs} pcs · ${fmtCt(dCt)}` : full && !full.stoneLines.length ? 'No stone lines saved' : '—'}</dd>
+        </dl>
+      </div>
+      {onChange && <Button size="sm" variant="ghost" className="self-start" icon={<ArrowLeft className="h-3.5 w-3.5" />} onClick={onChange}>Change</Button>}
+    </div>
+  );
 }
 
 // ── Drawer ────────────────────────────────────────────────────────────────────
 
 interface Props {
-  open:      boolean;
-  orderId:   string;
-  onClose:   () => void;
-  onSuccess: () => void;
+  open: boolean;
+  order: Order;
+  /** Index of the line to edit; leave out to add a new one. */
+  editIndex?: number | null;
+  onClose: () => void;
 }
 
-export default function AddProductToOrderDrawer({ open, orderId, onClose, onSuccess }: Props) {
-  const router = useRouter();
+export default function AddProductDrawer({ open, order, editIndex = null, onClose }: Props) {
+  if (!open) return null;
+  return <LineDrawer key={editIndex ?? 'add'} order={order} editIndex={editIndex} onClose={onClose} />;
+}
 
-  // ── Product type ────────────────────────────────────────────────────────────
-  const [isVendorProduct, setIsVendorProduct]             = useState(false);
-  const [vendorDescription, setVendorDescription]         = useState('');
-  const [vendorDesignCode, setVendorDesignCode]           = useState('');
-  const [vendorReferenceImageUrl, setVendorReferenceImageUrl] = useState('');
-  const [vendorRemarks, setVendorRemarks]                 = useState('');
-  const [vendorImgMode, setVendorImgMode]                 = useState<'url' | 'upload'>('url');
-  const [vendorUploading, setVendorUploading]             = useState(false);
-  const [vendorUploadErr, setVendorUploadErr]             = useState<string | null>(null);
-  const [vendorUploadPreview, setVendorUploadPreview]     = useState('');
+function LineDrawer({ order, editIndex, onClose }: { order: Order; editIndex: number | null; onClose: () => void }) {
+  const line: OrderProduct | null = editIndex != null ? order.products[editIndex] ?? null : null;
+  const isEdit = !!line;
+  const catalogue = useProducts();
+  const { data: gauge } = useGauge();
 
-  // ── Core form ───────────────────────────────────────────────────────────────
-  const [form, setForm]   = useState<FormState>(EMPTY_FORM);
-  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<Mode>(line?.isVendorProduct ? 'vendor' : 'catalogue');
+  const [picked, setPicked] = useState<ProductLite | null>(null);
+  const [version, setVersion] = useState<VersionPick>('base');
+  const [newVersion, setNewVersion] = useState({ name: '', size: '' });
+  const [edited, setEdited] = useState<Row[] | null>(null); // null = follow the chosen product / version
+  const [done, setDone] = useState<string | null>(null);    // title of the line just added
+  const [addedCount, setAddedCount] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [showErrors, setShowErrors] = useState(false);
 
-  const [goldColoursErr, setGoldColoursErr] = useState<string | null>(null);
-  const [goldCaratErr, setGoldCaratErr]     = useState<string | null>(null);
+  const [f, setF] = useState(() => {
+    const pref = getPref<{ carat: Carat | ''; colours: string[] }>(GOLD_PREF, { carat: '', colours: [] });
+    return {
+      productCode: line?.productCode ?? '',
+      quantity: String(line?.quantity ?? 1),
+      goldCarat: (line ? line.goldCarat ?? '' : pref.carat) as Carat | '',
+      goldColours: line ? goldColourList(line) : pref.colours,
+      findings: line?.findings ?? '',
+      stage: (line?.stage ?? 'cad') as Stage,
+      remarks: line?.remarks ?? '',
+      vendorDescription: line?.vendorDescription ?? '',
+      vendorDesignCode: line?.vendorDesignCode ?? '',
+      vendorImage: line?.vendorReferenceImageUrl ?? '',
+    };
+  });
+  const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF(prev => ({ ...prev, [k]: v }));
 
-  // ── Catalogue search ────────────────────────────────────────────────────────
-  const [selectedProduct, setSelectedProduct]   = useState<CatalogueProduct | null>(null);
-  const [catalogueSearch, setCatalogueSearch]   = useState('');
-  const [catalogueResults, setCatalogueResults] = useState<CatalogueProduct[]>([]);
-  const [showDropdown, setShowDropdown]         = useState(false);
-  const dropdownRef                             = useRef<HTMLDivElement>(null);
+  // The catalogue product behind this line: the one just picked, or the one an existing line is linked to.
+  const lite = isEdit ? (line ? liteFor(line, catalogue) : undefined) : picked ?? undefined;
+  const { data: full } = useProduct(mode === 'catalogue' ? lite?._id : null);
+  const versions = useMemo(() => [...(full?.versions ?? [])].sort((a, b) => a.versionNumber - b.versionNumber), [full]);
+  const chosen = typeof version === 'number' ? versions.find(v => v.versionNumber === version) : undefined;
 
-  // ── New product flow ────────────────────────────────────────────────────────
-  const [autoNumber, setAutoNumber]         = useState('');
-  const [fetchingNumber, setFetchingNumber] = useState(false);
+  const waitingForProduct = !isEdit && mode === 'catalogue' && !!picked && !full;
+  const sourceRows = useMemo(() => (isEdit ? fromOrderLine(line?.stoneLines) : mode === 'vendor' ? [] : fromCatalogue(chosen ? chosen.stoneLines : full?.stoneLines)), [isEdit, line, mode, chosen, full]);
+  const rows = edited ?? sourceRows;
+  const qty = parseInt(f.quantity, 10) || 0;
 
-  // ── Version selection ───────────────────────────────────────────────────────
-  const [versionMode, setVersionMode]             = useState<VersionMode>('base');
-  const [selectedVersionId, setSelectedVersionId] = useState('');
-  const [newVersionName, setNewVersionName]       = useState('');
-  const [newVersionSize, setNewVersionSize]       = useState('');
-  const [newVersionLines, setNewVersionLines]     = useState<LocalStoneLine[]>([]);
+  const errors = {
+    productCode: isEdit && mode === 'catalogue' && !f.productCode.trim() ? 'Enter the product code' : '',
+    quantity: qty < 1 ? 'Quantity must be at least 1' : '',
+    goldColours: f.goldColours.length === 0 ? 'Choose at least one gold colour' : '',
+    goldCarat: !f.goldCarat ? 'Choose the gold carat' : '',
+    vendorDescription: mode === 'vendor' && !f.vendorDescription.trim() ? 'Describe the vendor piece' : '',
+  };
+  const invalid = Object.values(errors).some(Boolean);
+  const err = (k: keyof typeof errors) => (showErrors ? errors[k] || undefined : undefined);
 
-  // ── Auto-fetch next design number when isNewProduct is toggled on ───────────
-  useEffect(() => {
-    if (!form.isNewProduct) { setAutoNumber(''); return; }
-    setFetchingNumber(true);
-    fetch('/api/products/next-number')
-      .then(r => r.json())
-      .then(data => {
-        const num: string = data.nextNumber ?? '';
-        setAutoNumber(num);
-        setForm(prev => ({ ...prev, productCode: num }));
-      })
-      .catch(() => {})
-      .finally(() => setFetchingNumber(false));
-  }, [form.isNewProduct]);
+  const pick = (p: ProductLite) => { setPicked(p); setVersion('base'); setEdited(null); setNewVersion({ name: '', size: p.size ?? '' }); setFailed(null); };
+  const chooseVersion = (v: VersionPick) => { setVersion(v); setEdited(null); };
+  const startAnother = () => {
+    setDone(null); setPicked(null); setVersion('base'); setEdited(null); setShowErrors(false); setFailed(null);
+    setF(prev => ({ ...prev, productCode: '', quantity: '1', findings: '', stage: 'cad', remarks: '', vendorDescription: '', vendorDesignCode: '', vendorImage: '' }));
+  };
 
-  // ── Debounced catalogue search ──────────────────────────────────────────────
-  useEffect(() => {
-    if (!catalogueSearch.trim()) { setCatalogueResults([]); return; }
-    const t = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/products?search=${encodeURIComponent(catalogueSearch)}&limit=20&page=1`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
-        setCatalogueResults(data.products ?? []);
-        setShowDropdown(true);
-      } catch { /* ignore */ }
-    }, 300);
-    return () => clearTimeout(t);
-  }, [catalogueSearch]);
+  const showForm = isEdit || mode === 'vendor' || !!picked;
+  const weightEach = f.goldCarat && mode === 'catalogue' ? (chosen?.goldWeights?.[CARAT_KEY[f.goldCarat]] ?? lite?.goldWeights?.[CARAT_KEY[f.goldCarat]]) : undefined;
 
-  // ── Close catalogue dropdown on outside click ───────────────────────────────
-  useEffect(() => {
-    function handle(e: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) setShowDropdown(false);
-    }
-    document.addEventListener('mousedown', handle);
-    return () => document.removeEventListener('mousedown', handle);
-  }, []);
-
-  // ── Select product from catalogue — fetches full record for stoneLines/versions
-  async function selectProduct(partial: CatalogueProduct) {
-    setShowDropdown(false);
-    setCatalogueSearch(partial.designNumber);
-    setSelectedProduct(partial);
-    setForm(prev => ({ ...prev, productCode: partial.designNumber }));
-    resetVersionState();
-
-    try {
-      const res = await fetch(`/api/products/${partial._id}`, { cache: 'no-store' });
-      if (!res.ok) return;
-      const full: CatalogueProduct = await res.json();
-      setSelectedProduct(full);
-      // Default: use base product stone lines
-      setForm(prev => ({
-        ...prev,
-        productCode: full.designNumber,
-        stoneLines:  toLocalLines(full.stoneLines),
-      }));
-    } catch { /* ignore — partial product still set */ }
-  }
-
-  function resetVersionState() {
-    setVersionMode('base');
-    setSelectedVersionId('');
-    setNewVersionName('');
-    setNewVersionSize('');
-    setNewVersionLines([]);
-  }
-
-  function set<K extends keyof FormState>(key: K, val: FormState[K]) {
-    setForm(prev => ({ ...prev, [key]: val }));
-  }
-
-  const qty = parseInt(form.quantity) || 0;
-
-  // ── Version mode switching ──────────────────────────────────────────────────
-  function handleVersionModeChange(mode: VersionMode) {
-    setVersionMode(mode);
-    setSelectedVersionId('');
-    if (mode === 'base' && selectedProduct) {
-      setForm(prev => ({ ...prev, stoneLines: toLocalLines(selectedProduct.stoneLines) }));
-    } else if (mode === 'new') {
-      setForm(prev => ({ ...prev, stoneLines: [] }));
-      setNewVersionLines([]);
-    }
-  }
-
-  function handleVersionSelect(versionId: string) {
-    setSelectedVersionId(versionId);
-    const v = selectedProduct?.versions?.find(v => v._id === versionId);
-    if (v) setForm(prev => ({ ...prev, stoneLines: toLocalLines(v.stoneLines) }));
-  }
-
-  // ── Reset everything ────────────────────────────────────────────────────────
-  function resetAll() {
-    setIsVendorProduct(false);
-    setVendorDescription('');
-    setVendorDesignCode('');
-    setVendorReferenceImageUrl('');
-    setVendorRemarks('');
-    setVendorImgMode('url');
-    setVendorUploading(false);
-    setVendorUploadErr(null);
-    setVendorUploadPreview('');
-    setForm(EMPTY_FORM);
-    setSelectedProduct(null);
-    setCatalogueSearch('');
-    setCatalogueResults([]);
-    setAutoNumber('');
-    setError(null);
-    setGoldColoursErr(null);
-    setGoldCaratErr(null);
-    resetVersionState();
-  }
-
-  function handleClose() { resetAll(); onClose(); }
-
-  // ── Validation shared between all submit paths ──────────────────────────────
-  function validate(): string | null {
-    if (!form.productCode.trim()) return 'Product Code is required.';
-    if (qty < 1)                  return 'Quantity must be at least 1.';
-    return null;
-  }
-
-  // ── "Fill Details Now" — post stub so /products/new can link back ────────────
-  async function handleFillNow() {
-    setError(null);
-    const err = validate();
-    if (err) { setError(err); return; }
-
+  async function submit() {
+    if (done || saving || !showForm || waitingForProduct) return;
+    setShowErrors(true); setFailed(null);
+    if (invalid) return;
     setSaving(true);
     try {
-      const stubBody: Record<string, unknown> = {
-        productCode:  autoNumber || form.productCode,
-        isNewProduct: true,
-        quantity:     qty,
-        stage:        'cad',
-        stoneLines:   [],
+      let lines = toOrderLines(rows, qty);
+      const common: Partial<OrderProduct> = {
+        quantity: qty, goldColours: f.goldColours, goldCarat: f.goldCarat as Carat, stage: f.stage,
+        findings: f.findings.trim(), remarks: f.remarks.trim(), stoneLines: lines,
       };
-      if (form.newProductDescription.trim()) stubBody.newProductDescription = form.newProductDescription.trim();
-
-      const res = await fetch(`/api/orders/${orderId}/products`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(stubBody),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? 'Failed to reserve product slot');
-
-      onSuccess();
-      router.push(`/products/new?fromOrder=${orderId}&productCode=${encodeURIComponent(autoNumber || form.productCode)}`);
-      resetAll();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
-      setSaving(false);
-    }
-  }
-
-  // ── "Fill Details Later" — post minimal stub, close drawer ──────────────────
-  async function handleFillLater() {
-    setError(null);
-    const err = validate();
-    if (err) { setError(err); return; }
-
-    setSaving(true);
-    try {
-      const body: Record<string, unknown> = {
-        productCode:  autoNumber || form.productCode,
-        isNewProduct: true,
-        quantity:     qty,
-        stage:        'cad',
-        stoneLines:   [],
+      const vendor: Partial<OrderProduct> = {
+        vendorDescription: f.vendorDescription.trim(), vendorDesignCode: f.vendorDesignCode.trim() || null, vendorReferenceImageUrl: f.vendorImage.trim() || null,
       };
-      if (form.newProductDescription.trim()) body.newProductDescription = form.newProductDescription.trim();
 
-      const res = await fetch(`/api/orders/${orderId}/products`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? 'Failed to add product');
-
-      resetAll();
-      onSuccess();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // ── Vendor image upload ──────────────────────────────────────────────────────
-  async function handleVendorImgUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]; if (!file) return;
-    setVendorUploading(true); setVendorUploadErr(null);
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('upload_preset', 'prana_reference_images');
-      const res = await fetch('https://api.cloudinary.com/v1_1/bn8rjdho/image/upload', { method: 'POST', body: fd });
-      if (!res.ok) throw new Error('Upload failed');
-      const data = await res.json() as { secure_url: string };
-      setVendorReferenceImageUrl(data.secure_url);
-      setVendorUploadPreview(data.secure_url);
-    } catch { setVendorUploadErr('Upload failed, please try again'); }
-    finally { setVendorUploading(false); }
-  }
-
-  // ── Vendor product submit ────────────────────────────────────────────────────
-  async function handleVendorSubmit() {
-    setError(null);
-    let ok = true;
-    if (!vendorDescription.trim()) { setError('Description is required.'); ok = false; }
-    if (form.goldColours.length === 0) { setGoldColoursErr('Select at least one gold colour'); ok = false; } else setGoldColoursErr(null);
-    if (!form.goldCarat)               { setGoldCaratErr('Select a gold carat');               ok = false; } else setGoldCaratErr(null);
-    if (!ok) return;
-
-    setSaving(true);
-    try {
-      const body: Record<string, unknown> = {
-        productCode:            `VENDOR-${Date.now()}`,
-        isVendorProduct:        true,
-        vendorDescription:      vendorDescription.trim(),
-        goldColours:            form.goldColours,
-        goldCarat:              form.goldCarat,
-        quantity:               1,
-        stage:                  'cad',
-      };
-      if (vendorDesignCode.trim())       body.vendorDesignCode        = vendorDesignCode.trim();
-      if (vendorReferenceImageUrl.trim()) body.vendorReferenceImageUrl = vendorReferenceImageUrl.trim();
-      if (vendorRemarks.trim())           body.remarks                 = vendorRemarks.trim();
-      const res = await fetch(`/api/orders/${orderId}/products`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error((data as Record<string, string>).message ?? 'Failed to add vendor product');
-      resetAll();
-      onSuccess();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // ── Normal submit (existing product, with optional version creation) ─────────
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    const err = validate();
-    if (err) { setError(err); return; }
-
-    let goldOk = true;
-    if (form.goldColours.length === 0) { setGoldColoursErr('Select at least one gold colour'); goldOk = false; } else setGoldColoursErr(null);
-    if (!form.goldCarat)               { setGoldCaratErr('Select a gold carat');               goldOk = false; } else setGoldCaratErr(null);
-    if (!goldOk) return;
-
-    setSaving(true);
-    try {
-      let finalStoneLines = form.stoneLines;
-
-      // If creating a new version, POST it first and use the returned stone lines
-      if (versionMode === 'new' && selectedProduct) {
-        const vPayload = {
-          name:       newVersionName.trim() || undefined,
-          size:       newVersionSize.trim() || undefined,
-          stoneLines: newVersionLines
-            .filter(sl => sl.shape || sl.size || sl.piecesPerUnit)
-            .map(sl => ({
-              shape:  sl.shape  || undefined,
-              size:   sl.size   || undefined,
-              colour: sl.colour || 'WHITE',
-              count:  sl.piecesPerUnit ? parseInt(sl.piecesPerUnit) : undefined,
-            })),
-        };
-        const vRes = await fetch(`/api/products/${selectedProduct._id}/versions`, {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify(vPayload),
-        });
-        const vData = await vRes.json();
-        if (!vRes.ok) throw new Error(vData.message ?? 'Failed to create version');
-
-        // The returned product has all versions; pick the newly added one (highest number)
-        const versions = vData.versions as ProductVersion[];
-        const newV = versions.reduce((a, b) => a.versionNumber > b.versionNumber ? a : b);
-        finalStoneLines = toLocalLines(newV.stoneLines);
+      if (isEdit && editIndex != null) {
+        const body = mode === 'vendor' ? { ...common, ...vendor } : line?.productRef ? common : { ...common, productCode: f.productCode.trim() };
+        const fresh = await patchLine(order, editIndex, body);
+        if (!fresh) return;
+        setPref(GOLD_PREF, { carat: f.goldCarat, colours: f.goldColours });
+        toast.success('Product updated');
+        onClose();
+        return;
       }
 
-      const body: Record<string, unknown> = {
-        productCode:  form.productCode.trim(),
-        isNewProduct: form.isNewProduct,
-        quantity:     qty,
-        stage:        form.stage,
-        stoneLines:   finalStoneLines.map(sl => ({
-          shape:        sl.shape  || undefined,
-          size:         sl.size   || undefined,
-          colour:       sl.colour || 'WHITE',
-          piecesPerUnit: sl.piecesPerUnit ? parseInt(sl.piecesPerUnit) : undefined,
-          totalPieces:  sl.piecesPerUnit && qty > 0 ? parseInt(sl.piecesPerUnit) * qty : undefined,
-        })),
-      };
-      if (selectedProduct)                                       body.productRef = selectedProduct._id;
-      if (form.isNewProduct && form.newProductDescription.trim()) body.newProductDescription = form.newProductDescription.trim();
-      body.goldColours = form.goldColours;
-      body.goldCarat   = form.goldCarat;
-      if (form.findings.trim()) body.findings = form.findings.trim();
-      if (form.remarks.trim())  body.remarks  = form.remarks.trim();
-
-      const res = await fetch(`/api/orders/${orderId}/products`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? 'Failed to add product');
-
-      resetAll();
-      onSuccess();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
+      let body: Partial<OrderProduct>, title: string;
+      if (mode === 'vendor') {
+        body = { ...common, ...vendor, productCode: `VENDOR-${Date.now()}`, isVendorProduct: true };
+        title = lineTitle(body as OrderProduct);
+      } else {
+        if (!picked) return;
+        if (version === 'new') {
+          // Save the new version to the catalogue first; the order line then carries exactly its stone lines.
+          const stoneLines = rows.filter(filled).map(r => {
+            const shape = r.shape.trim().toUpperCase(), size = r.size.trim() ? canonSize(shape, r.size) : undefined, count = pcsOf(r);
+            const hit = lookupGaugeBySize(gauge, shape, size);
+            return { stoneType: r.stoneType || 'Diamond', shape: shape || undefined, size, colour: r.colour.trim().toUpperCase() || 'WHITE', count, totalWeight: hit && count != null ? +(count * hit.caratPerStone).toFixed(3) : undefined };
+          });
+          const product = await api<Product>(`/api/products/${picked._id}/versions`, { method: 'POST', body: { name: newVersion.name.trim() || undefined, size: newVersion.size.trim() || undefined, stoneLines } });
+          setProduct(product);
+          const saved = product.versions.reduce((a, b) => (a.versionNumber > b.versionNumber ? a : b));
+          lines = toOrderLines(fromCatalogue(saved.stoneLines), qty);
+          setVersion(saved.versionNumber); setEdited(null);
+        }
+        body = { ...common, stoneLines: lines, productRef: picked._id, productCode: picked.designNumber, isNewProduct: false };
+        title = picked.designNumber;
+      }
+      const fresh = await addLine(order, body);
+      if (!fresh) return;
+      setPref(GOLD_PREF, { carat: f.goldCarat, colours: f.goldColours });
+      toast.success(`${title}${qty > 1 ? ` × ${qty}` : ''} added to ${order.orderId}`);
+      setAddedCount(n => n + 1);
+      setDone(title);
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : 'Could not save, please try again');
     } finally {
       setSaving(false);
     }
   }
 
-  const isNewMode = form.isNewProduct;
+  const title = isEdit ? `Edit ${line ? lineTitle(line, lite) : 'product'}` : 'Add product';
+  const subtitle = `${order.orderId} · ${order.customerName}`;
 
-  // ── Render ──────────────────────────────────────────────────────────────────
+  // ── After adding: offer another ─────────────────────────────────────────────
+  if (done) {
+    return (
+      <Drawer open onClose={onClose} title="Add product" subtitle={subtitle} width="lg"
+        footer={<><Button onClick={onClose}>Done</Button><Button variant="primary" autoFocus icon={<Plus className="h-4 w-4" />} onClick={startAnother}>Add another</Button></>}>
+        <div className="flex flex-col items-center px-6 py-14 text-center">
+          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-ok-soft text-ok"><CheckCircle2 className="h-5 w-5" /></div>
+          <p className="text-md font-semibold text-ink"><span className="code">{done}</span> is on the order</p>
+          <p className="mt-1 max-w-sm text-sm text-ink-3">
+            {addedCount > 1 ? `${plural(addedCount, 'product')} added just now. ` : ''}It starts at {STAGES.find(s => s.value === f.stage)?.label ?? 'CAD'}. Add another product, or close to go back to the order.
+          </p>
+        </div>
+      </Drawer>
+    );
+  }
 
   return (
-    <>
-      {open && <div className="fixed inset-0 bg-black/40 z-40" onClick={handleClose} />}
+    <Drawer open onClose={onClose} title={title} subtitle={subtitle} width="lg" onSubmit={showForm ? submit : undefined}
+      footer={showForm ? <>
+        <span className="mr-auto hidden text-xs text-ink-3 sm:block">⌘↵ to save</span>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button type="submit" variant="primary" loading={saving} disabled={waitingForProduct}>{isEdit ? 'Save changes' : mode === 'vendor' ? 'Add vendor piece' : version === 'new' ? 'Save version and add' : 'Add to order'}</Button>
+      </> : <Button onClick={onClose}>{addedCount ? 'Done' : 'Cancel'}</Button>}>
+      <div className="space-y-5">
+        {!isEdit && (
+          <Segmented<Mode> value={mode} onChange={m => { setMode(m); setShowErrors(false); setFailed(null); setEdited(null); }}
+            options={[{ value: 'catalogue', label: 'Catalogue product' }, { value: 'vendor', label: 'Vendor piece' }]} />
+        )}
 
-      <div className={`fixed top-0 right-0 h-full w-[440px] bg-white shadow-xl z-50 flex flex-col transition-transform duration-300 ${open ? 'translate-x-0' : 'translate-x-full'}`}>
-
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-[#e8e0d4]">
-          <h2 className="font-playfair text-xl font-semibold text-[#1a1a1a]">Add Product</h2>
-          <button type="button" onClick={handleClose} className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#f0ebe3] text-[#6b6560] transition-colors">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-4 h-4">
-              <path strokeLinecap="round" d="M6 6l12 12M6 18L18 6" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-
-          {/* ── Product Type toggle ──────────────────────────────────── */}
-          <div className="space-y-1.5">
-            <label className={slabel}>Product Type</label>
-            <div className="flex gap-2">
-              {(['Catalogue Product', 'Vendor Product'] as const).map(t => (
-                <button key={t} type="button"
-                  onClick={() => setIsVendorProduct(t === 'Vendor Product')}
-                  className={`flex-1 px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
-                    (t === 'Vendor Product') === isVendorProduct
-                      ? 'bg-[#456158] text-white border-[#456158]'
-                      : 'bg-white text-[#6b6560] border-[#ddd5c8] hover:bg-[#f8f5f0]'
-                  }`}>
-                  {t}
-                </button>
-              ))}
-            </div>
+        {/* ── What is being ordered ───────────────────────────────────────── */}
+        {mode === 'catalogue' && !isEdit && !picked && (
+          <div>
+            <ProductPicker onPick={pick} />
+            <p className="mt-2 text-xs text-ink-3">Only products that are already in the catalogue can be ordered. For a new design, add it under <Link href="/products?new=1" className="font-medium text-brand hover:underline">Products</Link> first.</p>
           </div>
+        )}
 
-          {/* ── Vendor Product form ──────────────────────────────────── */}
-          {isVendorProduct && (
-            <>
-              {/* Design Code */}
-              <div className="space-y-1.5">
-                <label className={slabel}>Design Code</label>
-                <input className={inp} type="text" placeholder="e.g. VD001"
-                  value={vendorDesignCode} onChange={e => setVendorDesignCode(e.target.value)} />
+        {mode === 'catalogue' && !isEdit && picked && (
+          <>
+            <ProductSummary lite={picked} full={full} version={chosen} onChange={() => { setPicked(null); setEdited(null); }} />
+            <FieldGroup label="Version" hint={version === 'new' ? 'The new version is saved to the catalogue when you add this line.' : versions.length ? 'Stone lines below are filled in from the version you choose.' : undefined}>
+              <div className="flex flex-wrap gap-1.5">
+                <Chip active={version === 'base'} onClick={() => chooseVersion('base')}>V1 · Base design</Chip>
+                {versions.map(v => <Chip key={v.versionNumber} active={version === v.versionNumber} onClick={() => chooseVersion(v.versionNumber)}>{versionLabel(v)}</Chip>)}
+                <Chip active={version === 'new'} onClick={() => chooseVersion('new')}><Plus className="h-3.5 w-3.5" />New version</Chip>
               </div>
-
-              <div className="space-y-1.5">
-                <label className={slabel}>Description <span className="text-red-500">*</span></label>
-                <textarea className={`${inp} resize-none`} rows={3}
-                  placeholder="Describe the vendor product…"
-                  value={vendorDescription} onChange={e => setVendorDescription(e.target.value)} />
+            </FieldGroup>
+            {version === 'new' && (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Version name"><Input placeholder="e.g. Rose gold, larger centre" value={newVersion.name} onChange={e => setNewVersion(v => ({ ...v, name: e.target.value }))} /></Field>
+                <Field label="Size"><ProductSizeInput category={picked.category} style={picked.style} value={newVersion.size} onChange={v => setNewVersion(s => ({ ...s, size: v }))} /></Field>
               </div>
-
-              {/* Reference Image */}
-              <div className="space-y-1.5">
-                <label className={slabel}>Reference Image</label>
-                <div className="flex gap-2 mb-2">
-                  {(['Paste URL', 'Upload File'] as const).map(m => (
-                    <button key={m} type="button"
-                      onClick={() => setVendorImgMode(m === 'Upload File' ? 'upload' : 'url')}
-                      className={`px-3 py-1 text-xs font-medium rounded-md border transition-colors ${
-                        (m === 'Upload File') === (vendorImgMode === 'upload')
-                          ? 'bg-[#456158] text-white border-[#456158]'
-                          : 'bg-white text-[#6b6560] border-[#ddd5c8] hover:bg-[#f8f5f0]'
-                      }`}>
-                      {m}
-                    </button>
-                  ))}
-                </div>
-                {vendorImgMode === 'url' ? (
-                  <input className={inp} type="text" placeholder="https://... or Google Drive link"
-                    value={vendorReferenceImageUrl} onChange={e => setVendorReferenceImageUrl(e.target.value)} />
-                ) : (
-                  <div className="space-y-2">
-                    <label className="flex flex-col items-center justify-center border-2 border-dashed border-[#ddd5c8] rounded-lg p-4 text-center cursor-pointer hover:border-[#456158] transition-colors">
-                      <span className="text-sm text-[#6b6560]">
-                        {vendorUploading ? 'Uploading…' : 'Click to upload or drag and drop'}
-                      </span>
-                      <input type="file" accept="image/*" className="hidden"
-                        onChange={handleVendorImgUpload} disabled={vendorUploading} />
-                    </label>
-                    {vendorUploadErr && <p className="text-xs text-red-500">{vendorUploadErr}</p>}
-                    {vendorUploadPreview && (
-                      <div className="relative w-20 h-20">
-                        <img src={vendorUploadPreview} alt="" className="w-20 h-20 object-cover rounded-lg border border-[#f0ebe3]" />
-                        <button type="button"
-                          onClick={() => { setVendorReferenceImageUrl(''); setVendorUploadPreview(''); }}
-                          className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-white border border-[#ddd5c8] rounded-full flex items-center justify-center text-[#6b6560] hover:text-red-500 text-xs leading-none">
-                          ×
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <label className={slabel}>Remarks</label>
-                <textarea className={`${inp} resize-none`} rows={2}
-                  placeholder="Any additional notes…"
-                  value={vendorRemarks} onChange={e => setVendorRemarks(e.target.value)} />
-              </div>
-
-              {/* Gold Colour */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-[#6b6560] mb-1">
-                  Gold Colour <span className="text-red-500">*</span>
-                </label>
-                <div className="flex items-center gap-6">
-                  {['Yellow', 'White', 'Rose'].map(c => (
-                    <label key={c} className="flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox"
-                        checked={form.goldColours.includes(c.toLowerCase())}
-                        onChange={e => {
-                          const val = c.toLowerCase();
-                          const next = e.target.checked
-                            ? [...form.goldColours, val]
-                            : form.goldColours.filter(g => g !== val);
-                          set('goldColours', next);
-                          if (next.length > 0) setGoldColoursErr(null);
-                        }}
-                        className="w-4 h-4 accent-[#456158]"
-                      />
-                      <span className="text-sm text-[#1a1a1a]">{c}</span>
-                    </label>
-                  ))}
-                </div>
-                {goldColoursErr && <p className="text-xs text-red-500 mt-1">{goldColoursErr}</p>}
-              </div>
-
-              {/* Gold Carat */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-[#6b6560] mb-1">
-                  Gold Carat <span className="text-red-500">*</span>
-                </label>
-                <div className="flex gap-2">
-                  {['9kt', '14kt', '18kt'].map(k => (
-                    <button key={k} type="button"
-                      onClick={() => { set('goldCarat', k); setGoldCaratErr(null); }}
-                      className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
-                        form.goldCarat === k
-                          ? 'bg-[#456158] text-white border-[#456158]'
-                          : 'bg-white text-[#6b6560] border-[#ddd5c8] hover:bg-[#f8f5f0]'
-                      }`}>
-                      {k}
-                    </button>
-                  ))}
-                </div>
-                {goldCaratErr && <p className="text-xs text-red-500 mt-1">{goldCaratErr}</p>}
-              </div>
-
-              {error && (
-                <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
-              )}
-            </>
-          )}
-
-          {/* ── Is New Product ──────────────────────────────────────── */}
-          {!isVendorProduct && (<>
-          <div className="space-y-2">
-            <div className="flex items-center gap-3">
-              <input id="isNew" type="checkbox" checked={form.isNewProduct}
-                onChange={e => set('isNewProduct', e.target.checked)}
-                className="w-4 h-4 rounded border-[#ddd5c8] accent-[#456158]" />
-              <label htmlFor="isNew" className="text-sm text-[#1a1a1a] select-none cursor-pointer">
-                New product (not in catalogue)
-              </label>
-            </div>
-            {isNewMode && (
-              <textarea className={`${inp} resize-none`} rows={2}
-                placeholder="Brief description…" value={form.newProductDescription}
-                onChange={e => set('newProductDescription', e.target.value)} />
             )}
-          </div>
+          </>
+        )}
 
-          {/* ── Catalogue search (hidden in new-product mode) ────────── */}
-          {!isNewMode && (
-            <div className="space-y-1.5">
-              <label className={slabel}>Link to Catalogue (optional)</label>
-              <div ref={dropdownRef} className="relative">
-                <input className={inp} type="text" placeholder="Search by design number…"
-                  value={catalogueSearch}
-                  onChange={e => { setCatalogueSearch(e.target.value); setSelectedProduct(null); }}
-                  onFocus={() => catalogueResults.length > 0 && setShowDropdown(true)}
-                />
-                {showDropdown && catalogueResults.length > 0 && (
-                  <ul className="absolute z-50 mt-1 left-0 w-full max-h-48 overflow-y-auto bg-white rounded-lg border border-[#e8e0d4] shadow-lg py-1 list-none">
-                    {catalogueResults.map(p => (
-                      <li key={p._id}>
-                        <button type="button"
-                          onMouseDown={e => { e.preventDefault(); selectProduct(p); }}
-                          className="w-full text-left px-3 py-2 text-sm hover:bg-[#f0ebe3] transition-colors">
-                          <span className="font-medium text-[#1a1a1a]">{p.designNumber}</span>
-                          {p.category && (
-                            <span className="text-[#6b6560] ml-2 text-xs">
-                              {p.category}{p.style ? ` · ${p.style}` : ''}
-                            </span>
-                          )}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+        {mode === 'catalogue' && isEdit && line && (
+          lite ? <ProductSummary lite={lite} full={full} />
+            : (
+              <Field label="Product code" required error={err('productCode')} hint={isLegacyLine(line) ? 'This line is not linked to a catalogue product yet.' : undefined}>
+                <Input className="code" autoFocus value={f.productCode} invalid={!!err('productCode')} onChange={e => set('productCode', e.target.value)} />
+              </Field>
+            )
+        )}
+
+        {mode === 'vendor' && (
+          <div className="grid gap-4 sm:grid-cols-[1fr_220px]">
+            <div className="space-y-4">
+              <Field label="Description" required error={err('vendorDescription')}>
+                <Textarea autoFocus={!isEdit} rows={3} placeholder="What the vendor is making, e.g. polki choker with emerald drops" value={f.vendorDescription} invalid={!!err('vendorDescription')} onChange={e => set('vendorDescription', e.target.value)} />
+              </Field>
+              <Field label="Vendor design code"><Input className="code" placeholder="e.g. VD001" value={f.vendorDesignCode} onChange={e => set('vendorDesignCode', e.target.value)} /></Field>
+            </div>
+            <FieldGroup label="Reference image"><ImageField value={f.vendorImage} onChange={v => set('vendorImage', v)} /></FieldGroup>
+          </div>
+        )}
+
+        {/* ── The order line ──────────────────────────────────────────────── */}
+        {showForm && (
+          <>
+            <div className="grid gap-4 sm:grid-cols-[auto_1fr]">
+              <FieldGroup label="Quantity" required error={err('quantity')}><QuantityInput key={picked?._id ?? 'q'} autoFocus={!isEdit && mode === 'catalogue'} value={f.quantity} invalid={!!err('quantity')} onChange={v => set('quantity', v)} /></FieldGroup>
+              <Field label="Stage">
+                <Select value={f.stage} onChange={e => set('stage', e.target.value as Stage)} options={STAGES.map(s => ({ value: s.value, label: s.label }))} />
+              </Field>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FieldGroup label="Gold carat" required error={err('goldCarat')}
+                hint={weightEach ? `About ${fmtG(weightEach)} each${qty > 1 ? ` · ${fmtG(weightEach * qty)} for ${qty}` : ''}` : undefined}>
+                <div className="flex gap-1.5">
+                  {GOLD_CARATS.map(c => <Chip key={c} active={f.goldCarat === c} onClick={() => set('goldCarat', c)} className="h-9 flex-1 justify-center">{c}</Chip>)}
+                </div>
+              </FieldGroup>
+              <FieldGroup label="Gold colour" required error={err('goldColours')} hint="Pick more than one for two-tone pieces.">
+                <div className="flex gap-1.5">
+                  {GOLD_COLOURS.map(c => {
+                    const v = c.toLowerCase(), on = f.goldColours.includes(v);
+                    return (
+                      <Chip key={c} active={on} onClick={() => set('goldColours', on ? f.goldColours.filter(g => g !== v) : [...f.goldColours, v])} className="h-9 flex-1 justify-center">
+                        {on && <Check className="h-3.5 w-3.5" />}{cap(v)}
+                      </Chip>
+                    );
+                  })}
+                </div>
+              </FieldGroup>
+            </div>
+
+            <Field label="Findings"><Input placeholder="e.g. peg head, push back" value={f.findings} onChange={e => set('findings', e.target.value)} /></Field>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-2">Stone lines{rows.filter(filled).length ? <span className="ml-1.5 text-ink-3">{rows.filter(filled).length}</span> : null}</span>
+                {mode === 'catalogue' && full && (isEdit || edited) && (
+                  isEdit
+                    ? <Menu align="end" trigger={toggle => <Button size="xs" variant="ghost" icon={<RotateCcw className="h-3 w-3" />} onClick={toggle}>Refill from catalogue</Button>}
+                        items={[{ label: 'V1 · Base design', onSelect: () => setEdited(fromCatalogue(full.stoneLines)) }, ...versions.map(v => ({ label: versionLabel(v), onSelect: () => setEdited(fromCatalogue(v.stoneLines)) }))]} />
+                    : <Button size="xs" variant="ghost" icon={<RotateCcw className="h-3 w-3" />} onClick={() => setEdited(null)}>Reset to {chosen ? `V${chosen.versionNumber}` : 'base design'}</Button>
                 )}
               </div>
-              {selectedProduct && (
-                <p className="text-xs text-[#456158] font-semibold">✓ Linked to {selectedProduct.designNumber}</p>
-              )}
+              {waitingForProduct ? <div className="space-y-1.5"><Skeleton className="h-8" /><Skeleton className="h-8" /></div>
+                : <StoneRows rows={rows} qty={qty} onChange={setEdited} />}
+              {!waitingForProduct && rows.length === 0 && mode === 'catalogue' && !isEdit && <p className="mt-1.5 text-xs text-ink-3">This {chosen ? 'version' : 'product'} has no stone lines in the catalogue.</p>}
             </div>
-          )}
 
-          {/* ── Version selection (only when a catalogue product is selected) ── */}
-          {!isNewMode && selectedProduct && (
-            <div className="bg-[#f8f5f0] rounded-lg p-4 space-y-3">
-              <p className={slabel}>Which version?</p>
+            <Field label="Remarks"><Textarea rows={2} placeholder="Notes for this product only" value={f.remarks} onChange={e => set('remarks', e.target.value)} /></Field>
 
-              <div className="space-y-2">
-                {(
-                  [
-                    { value: 'base',     label: 'Use base product'   },
-                    { value: 'existing', label: 'Use existing version'},
-                    { value: 'new',      label: 'Create new version'  },
-                  ] as { value: VersionMode; label: string }[]
-                ).map(opt => (
-                  <label key={opt.value} className="flex items-center gap-2.5 cursor-pointer">
-                    <input type="radio" name="versionMode" value={opt.value}
-                      checked={versionMode === opt.value}
-                      onChange={() => handleVersionModeChange(opt.value)}
-                      className="accent-[#456158]" />
-                    <span className="text-sm text-[#1a1a1a]">{opt.label}</span>
-                  </label>
-                ))}
-              </div>
-
-              {/* Existing version — dropdown */}
-              {versionMode === 'existing' && (
-                <div className="pt-1">
-                  {selectedProduct.versions?.length ? (
-                    <select className={inp} value={selectedVersionId} onChange={e => handleVersionSelect(e.target.value)}>
-                      <option value="">— Select a version —</option>
-                      {selectedProduct.versions.map(v => (
-                        <option key={v._id} value={v._id}>
-                          V{v.versionNumber}{v.name ? ` — ${v.name}` : ''}{v.size ? ` (${v.size})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <p className="text-xs text-[#6b6560] italic">No saved versions for this product yet.</p>
-                  )}
-                </div>
-              )}
-
-              {/* New version — inline form */}
-              {versionMode === 'new' && (
-                <div className="space-y-3 pt-2 border-t border-[#e8e0d4]">
-                  <p className="text-[11px] text-[#6b6560] italic">
-                    This version will be saved to the catalogue on submit.
-                  </p>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className={slabel}>Version Name</label>
-                      <input className={inp} type="text" placeholder="e.g. Rose Gold"
-                        value={newVersionName} onChange={e => setNewVersionName(e.target.value)} />
-                    </div>
-                    <div className="space-y-1">
-                      <label className={slabel}>Size</label>
-                      <input className={inp} type="text" placeholder="e.g. 16"
-                        value={newVersionSize} onChange={e => setNewVersionSize(e.target.value)} />
-                    </div>
-                  </div>
-                  <StoneLinesTable lines={newVersionLines} qty={qty} onChange={setNewVersionLines} />
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ── Product Code ─────────────────────────────────────────── */}
-          <div className="space-y-1.5">
-            <label className={slabel}>Product Code <span className="text-red-500">*</span></label>
-            {isNewMode ? (
-              <div className="relative">
-                <input
-                  className={`${inp} bg-[#f8f5f0] opacity-70 cursor-not-allowed`}
-                  type="text"
-                  value={fetchingNumber ? 'Loading…' : (autoNumber || form.productCode)}
-                  readOnly
-                />
-                {fetchingNumber && (
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2">
-                    <svg className="w-3.5 h-3.5 animate-spin text-[#456158]" viewBox="0 0 24 24" fill="none">
-                      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3"
-                        strokeDasharray="31.4" strokeDashoffset="10" />
-                    </svg>
-                  </span>
-                )}
-              </div>
-            ) : selectedProduct ? (
-              <input
-                className={`${inp} bg-[#f8f5f0] opacity-70 cursor-not-allowed`}
-                type="text"
-                value={form.productCode}
-                readOnly
-              />
-            ) : (
-              <input className={inp} type="text" placeholder="e.g. P200"
-                value={form.productCode} onChange={e => set('productCode', e.target.value)} />
-            )}
-          </div>
-
-          {/* ── Quantity ─────────────────────────────────────────────── */}
-          <div className="space-y-1.5">
-            <label className={slabel}>Quantity <span className="text-red-500">*</span></label>
-            <input className={inp} type="number" min={1} placeholder="1"
-              value={form.quantity} onChange={e => set('quantity', e.target.value)} />
-          </div>
-
-          {/* Gold Colour */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#6b6560] mb-1">
-              Gold Colour <span className="text-red-500">*</span>
-            </label>
-            <div className="flex items-center gap-6">
-              {['Yellow', 'White', 'Rose'].map(c => (
-                <label key={c} className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.goldColours.includes(c.toLowerCase())}
-                    onChange={e => {
-                      const val = c.toLowerCase();
-                      const next = e.target.checked
-                        ? [...form.goldColours, val]
-                        : form.goldColours.filter(g => g !== val);
-                      set('goldColours', next);
-                    }}
-                    className="w-4 h-4 accent-[#456158]"
-                  />
-                  <span className="text-sm text-[#1a1a1a]">{c}</span>
-                </label>
-              ))}
-            </div>
-            {goldColoursErr && <p className="text-xs text-red-500 mt-1">{goldColoursErr}</p>}
-          </div>
-
-          {/* Gold Carat */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#6b6560] mb-1">
-              Gold Carat <span className="text-red-500">*</span>
-            </label>
-            <div className="flex gap-2">
-              {['9kt', '14kt', '18kt'].map(k => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => set('goldCarat', k)}
-                  className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
-                    form.goldCarat === k
-                      ? 'bg-[#456158] text-white border-[#456158]'
-                      : 'bg-white text-[#6b6560] border-[#ddd5c8] hover:bg-[#f8f5f0]'
-                  }`}
-                >
-                  {k}
-                </button>
-              ))}
-            </div>
-            {goldCaratErr && <p className="text-xs text-red-500 mt-1">{goldCaratErr}</p>}
-          </div>
-
-          {/* ── Findings (hidden in new-product mode) ───────────────── */}
-          {!isNewMode && (
-            <div className="space-y-1.5">
-              <label className={slabel}>Findings</label>
-              <input className={inp} type="text" placeholder="e.g. peg head, push back"
-                value={form.findings} onChange={e => set('findings', e.target.value)} />
-            </div>
-          )}
-
-          {/* ── Stone Lines (shown for base/existing version, hidden when creating new version) */}
-          {!isNewMode && versionMode !== 'new' && (
-            <StoneLinesTable lines={form.stoneLines} qty={qty}
-              onChange={lines => set('stoneLines', lines)} />
-          )}
-
-          {/* ── Stage ────────────────────────────────────────────────── */}
-          <div className="space-y-1.5">
-            <label className={slabel}>Stage</label>
-            <div className="grid grid-cols-2 gap-1.5">
-              {STAGES.map(s => (
-                <button key={s.value} type="button" onClick={() => set('stage', s.value)}
-                  className={`py-2 text-xs font-medium rounded-lg border transition-colors ${form.stage === s.value ? 'bg-[#456158] text-white border-[#456158]' : 'bg-white text-[#6b6560] border-[#ddd5c8] hover:bg-[#f0ebe3]'}`}>
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* ── Remarks (hidden in new-product mode) ────────────────── */}
-          {!isNewMode && (
-            <div className="space-y-1.5">
-              <label className={slabel}>Remarks</label>
-              <textarea className={`${inp} resize-none`} rows={2} placeholder="Product-specific notes…"
-                value={form.remarks} onChange={e => set('remarks', e.target.value)} />
-            </div>
-          )}
-
-          {error && (
-            <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
-          )}
-          </>)}
-        </div>
-
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-[#e8e0d4] space-y-2">
-          {isVendorProduct ? (
-            <button type="button" onClick={handleVendorSubmit} disabled={saving}
-              className="w-full py-2.5 bg-[#456158] text-white text-sm font-semibold rounded-lg hover:bg-[#3a5049] transition-colors disabled:opacity-60">
-              {saving ? 'Adding…' : 'Add Vendor Product'}
-            </button>
-          ) : isNewMode ? (
-            <>
-              <button type="button" onClick={handleFillNow} disabled={saving || fetchingNumber}
-                className="w-full py-2.5 bg-[#456158] text-white text-sm font-semibold rounded-lg hover:bg-[#3a5049] transition-colors disabled:opacity-60">
-                {saving ? 'Saving…' : 'Fill Details Now →'}
-              </button>
-              <button type="button" onClick={handleFillLater} disabled={saving || fetchingNumber}
-                className="w-full py-2.5 bg-white border border-[#ddd5c8] text-[#1a1a1a] text-sm font-semibold rounded-lg hover:bg-[#f0ebe3] transition-colors disabled:opacity-60">
-                Fill Details Later
-              </button>
-            </>
-          ) : (
-            <button type="button" onClick={handleSubmit} disabled={saving}
-              className="w-full py-2.5 bg-[#456158] text-white text-sm font-semibold rounded-lg hover:bg-[#3a5049] transition-colors disabled:opacity-60">
-              {saving ? 'Adding…' : 'Add Product'}
-            </button>
-          )}
-        </div>
+            {failed && <ErrorNote>{failed}</ErrorNote>}
+          </>
+        )}
       </div>
-    </>
+      <span className={cn('sr-only')} aria-live="polite">{saving ? 'Saving' : ''}</span>
+    </Drawer>
   );
 }

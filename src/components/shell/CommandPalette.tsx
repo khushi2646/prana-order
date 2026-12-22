@@ -11,7 +11,8 @@ import { useTheme } from './theme';
 
 interface Item { id: string; group: string; label: string; sub?: string; icon?: ReactNode; thumb?: string | null; href?: string; run?: () => void; onHover?: () => void; badge?: ReactNode }
 
-export default function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** Mount only while open (`{open && <CommandPalette … />}`) so it always starts with an empty search. */
+export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const { data: orders } = useOrders();
   const { data: products } = useProducts();
@@ -19,8 +20,6 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   const [q, setQ] = useState('');
   const [hi, setHi] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => { if (open) { setQ(''); setHi(0); } }, [open]);
 
   const items = useMemo<Item[]>(() => {
     const query = q.trim().toLowerCase();
@@ -73,10 +72,8 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
     return out;
   }, [q, orders, products, theme, toggle]);
 
-  useEffect(() => { setHi(0); }, [q]);
   useEffect(() => { const el = listRef.current?.querySelector<HTMLElement>(`[data-i="${hi}"]`); el?.scrollIntoView({ block: 'nearest' }); items[hi]?.onHover?.(); }, [hi, items]);
 
-  if (!open) return null;
   const go = (it?: Item) => { if (!it) return; onClose(); if (it.run) it.run(); else if (it.href) router.push(it.href); };
   let lastGroup = '';
 
@@ -87,7 +84,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
         <div role="dialog" aria-label="Search" className="relative flex max-h-[70vh] w-full max-w-xl animate-pop-in flex-col overflow-hidden rounded-xl bg-raised shadow-pop">
           <div className="flex items-center gap-2.5 border-b border-line px-4">
             <Search className="h-4 w-4 shrink-0 text-ink-3" />
-            <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Search orders, customers, design numbers… or type a command"
+            <input autoFocus value={q} onChange={e => { setQ(e.target.value); setHi(0); }} placeholder="Search orders, customers, design numbers… or type a command"
               className="h-12 flex-1 bg-transparent text-md text-ink placeholder:text-ink-3 focus:outline-none"
               onKeyDown={e => {
                 if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => Math.min(h + 1, items.length - 1)); }

@@ -65,11 +65,13 @@ export function LinkButton({ href, variant = 'secondary', size = 'md', icon, cla
 // ── Form controls ─────────────────────────────────────────────────────────────
 
 type CtlSize = 'sm' | 'md' | 'lg';
+/** Literal class names (Tailwind only keeps classes it can see spelled out). */
+export const CTL: Record<CtlSize, string> = { sm: 'control-sm', md: 'control-md', lg: 'control-lg' };
 export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'prefix'> {
   size?: CtlSize; invalid?: boolean; prefix?: ReactNode; suffix?: ReactNode;
 }
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input({ size = 'md', invalid, prefix, suffix, className, ...rest }, ref) {
-  const input = <input ref={ref} className={cn('control', `control-${size}`, invalid && 'control-invalid', prefix && 'pl-8', suffix && 'pr-8', !prefix && !suffix && className)} {...rest} />;
+  const input = <input ref={ref} className={cn('control', CTL[size], invalid && 'control-invalid', prefix && 'pl-8', suffix && 'pr-8', !prefix && !suffix && className)} {...rest} />;
   if (!prefix && !suffix) return input;
   return (
     <div className={cn('relative', className)}>
@@ -88,7 +90,7 @@ export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select({ size = 'md', invalid, className, placeholder, options, children, ...rest }, ref) {
   return (
     <div className={cn('relative', className)}>
-      <select ref={ref} className={cn('control cursor-pointer pr-8', `control-${size}`, invalid && 'control-invalid', rest.value === '' && 'text-ink-3')} {...rest}>
+      <select ref={ref} className={cn('control cursor-pointer pr-8', CTL[size], invalid && 'control-invalid', rest.value === '' && 'text-ink-3')} {...rest}>
         {placeholder != null && <option value="">{placeholder}</option>}
         {options?.map(o => typeof o === 'string' ? <option key={o} value={o}>{o}</option> : <option key={o.value} value={o.value}>{o.label}</option>)}
         {children}
@@ -99,10 +101,12 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
 });
 
 /** Label + control + optional hint / error. */
-export function Field({ label, hint, error, required, className, children, action }:
-  { label?: ReactNode; hint?: ReactNode; error?: ReactNode; required?: boolean; className?: string; children: ReactNode; action?: ReactNode }) {
+/** Pass `group` when the content is a set of buttons (chips, segmented switch) so clicking the caption does not press the first one. */
+export function Field({ label, hint, error, required, className, children, action, group }:
+  { label?: ReactNode; hint?: ReactNode; error?: ReactNode; required?: boolean; className?: string; children: ReactNode; action?: ReactNode; group?: boolean }) {
+  const Wrap = group ? 'div' : 'label';
   return (
-    <label className={cn('block', className)}>
+    <Wrap className={cn('block', className)}>
       {(label || action) && (
         <span className="mb-1 flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-ink-2">{label}{required && <span className="ml-0.5 text-danger">*</span>}</span>
@@ -111,7 +115,7 @@ export function Field({ label, hint, error, required, className, children, actio
       )}
       {children}
       {error ? <span className="mt-1 block text-xs text-danger">{error}</span> : hint ? <span className="mt-1 block text-xs text-ink-3">{hint}</span> : null}
-    </label>
+    </Wrap>
   );
 }
 

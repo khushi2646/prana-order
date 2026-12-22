@@ -76,6 +76,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(saved, { status: 201 });
   } catch (err) {
+    // Unique index on designNumber: say it in plain words instead of the raw MongoDB error.
+    if ((err as { code?: number })?.code === 11000) {
+      return NextResponse.json({ message: 'A product with this design number already exists.' }, { status: 409 });
+    }
     const message = err instanceof Error ? err.message : 'Bad request';
     return NextResponse.json({ message }, { status: 400 });
   }

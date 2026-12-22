@@ -1,288 +1,168 @@
 'use client';
+import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { api, getPref, setPref, useCustomers, useOrders } from '@/lib/client';
+import { daysFromToday, fmtDate, plural, toDateInput, type Order } from '@/lib/domain';
+import { useOrderActions } from '@/components/orders-list/actions';
+import { Button, Combobox, Drawer, ErrorNote, Field, Input, Kbd, Segmented, Switch, Textarea, toast } from '@/components/ui';
 
-import { useState } from 'react';
+type OrderType = 'customer' | 'stock';
+interface Props { open: boolean; onClose: () => void; /** Called with the saved order. Without it the drawer opens the new order so products can be added. */ onSuccess?: (order: Order) => void }
 
-// ── Types ─────────────────────────────────────────────────────────────────────
-
-interface FormState {
-  customerName: string;
-  phoneNumber:  string;
-  orderType:    'stock' | 'customer' | '';
-  isUrgent:     boolean;
-  goldRateFixed: boolean;
-  fixedRate:    string;
-  targetBudget: string;
-  deliveryDate: string;
-  remarks:      string;
-}
-
-const EMPTY: FormState = {
-  customerName:  '',
-  phoneNumber:   '',
-  orderType:     '',
-  isUrgent:      false,
-  goldRateFixed: false,
-  fixedRate:     '',
-  targetBudget:  '',
-  deliveryDate:  '',
-  remarks:       '',
-};
-
-// ── Shared input class ────────────────────────────────────────────────────────
-
-const inp = 'w-full px-3 py-2.5 text-sm bg-white border border-[#ddd5c8] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#456158]/20 focus:border-[#456158] transition-colors placeholder-[#6b6560]/50 text-[#1a1a1a]';
-
-// ── Toggle button pair ────────────────────────────────────────────────────────
-
-function Toggle({ options, value, onChange }: {
-  options: { label: string; value: string }[];
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div className="flex rounded-lg border border-[#ddd5c8] overflow-hidden">
-      {options.map(o => (
-        <button
-          key={o.value}
-          type="button"
-          onClick={() => onChange(o.value)}
-          className={`flex-1 py-2 text-sm font-medium transition-colors ${
-            value === o.value
-              ? 'bg-[#456158] text-white'
-              : 'bg-white text-[#6b6560] hover:bg-[#f0ebe3]'
-          }`}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-// ── Drawer ────────────────────────────────────────────────────────────────────
-
-interface Props {
-  open: boolean;
-  onClose: () => void;
-  onSuccess: () => void;
-}
+const STOCK_NAME = 'Stock';
+const QUICK_DAYS = [7, 14, 30];
+const inDays = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return toDateInput(d); };
+/** Keep digits only; drop a leading country code or trunk zero from Indian mobile numbers. */
+const tidyPhone = (v: string) => v.replace(/\D/g, '').slice(0, 15);
+const settlePhone = (v: string) => (v.length === 12 && v.startsWith('91') ? v.slice(2) : v.length === 11 && v.startsWith('0') ? v.slice(1) : v);
 
 export default function NewOrderDrawer({ open, onClose, onSuccess }: Props) {
-  const [form, setForm]   = useState<FormState>(EMPTY);
-  const [error, setError] = useState<string | null>(null);
+  // Mounted only while open, so every new order starts from a clean form.
+  return open ? <NewOrderForm onClose={onClose} onSuccess={onSuccess} /> : null;
+}
+
+function NewOrderForm({ onClose, onSuccess }: Omit<Props, 'open'>) {
+  const router = useRouter();
+  const { data: orders } = useOrders();
+  const customers = useCustomers();
+  const { setOrder } = useOrderActions();
+
+  const [orderType, setOrderType] = useState<OrderType>(() => (getPref<OrderType>('new-order-type', 'customer') === 'stock' ? 'stock' : 'customer'));
+  const [customerName, setCustomerName] = useState(() => (getPref<OrderType>('new-order-type', 'customer') === 'stock' ? STOCK_NAME : ''));
+  const [phone, setPhone] = useState('');
+  const [deliveryDate, setDeliveryDate] = useState('');
+  const [rateFixed, setRateFixed] = useState(false);
+  const [fixedRate, setFixedRate] = useState('');
+  const [budget, setBudget] = useState('');
+  const [isUrgent, setIsUrgent] = useState(false);
+  const [remarks, setRemarks] = useState('');
+  const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  function set<K extends keyof FormState>(key: K, val: FormState[K]) {
-    setForm(prev => ({ ...prev, [key]: val }));
-  }
+  const isStock = orderType === 'stock';
+  // Focus the name once the drawer has slid in, so its suggestion list opens in the right place.
+  useEffect(() => { const t = setTimeout(() => document.getElementById('new-order-name')?.focus(), 240); return () => clearTimeout(t); }, []);
+  const expectedId = useMemo(() => {
+    if (!orders) return null;
+    const max = orders.reduce((m, o) => { const n = parseInt((o.orderId || '').replace('ORD-', ''), 10); return Number.isNaN(n) ? m : Math.max(m, n); }, 0);
+    return `ORD-${String(max + 1).padStart(3, '0')}`;
+  }, [orders]);
+  const options = useMemo(() => customers.map(c => ({
+    value: c.name, keywords: c.phone,
+    hint: [c.phone, plural(c.orders, 'past order')].filter(Boolean).join(' · '),
+  })), [customers]);
+  const known = useMemo(() => customers.find(c => c.name.toLowerCase() === customerName.trim().toLowerCase()), [customers, customerName]);
 
-  function handleClose() {
-    setForm(EMPTY);
-    setError(null);
-    onClose();
-  }
+  const changeType = (t: OrderType) => {
+    setOrderType(t);
+    if (t === 'stock') { if (!customerName.trim()) setCustomerName(STOCK_NAME); }
+    else if (customerName.trim() === STOCK_NAME) setCustomerName('');
+  };
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
+  const nameError = !customerName.trim() ? (isStock ? 'Give the stock order a name.' : 'Enter the customer name.') : null;
+  const phoneError = !isStock && phone && phone.length < 10 ? 'A phone number has at least 10 digits.' : null;
+  const rateError = rateFixed && fixedRate && !(parseFloat(fixedRate) > 0) ? 'Enter the rate per gram.' : null;
+  const budgetError = !isStock && budget && !(parseFloat(budget) >= 0) ? 'Enter an amount in rupees.' : null;
+  const daysAway = daysFromToday(deliveryDate);
 
-    if (!form.customerName.trim()) { setError('Customer name is required.'); return; }
-    if (!form.orderType)           { setError('Order type is required.'); return; }
-
+  async function submit() {
+    setTried(true); setError(null);
+    if (saving || nameError || phoneError || rateError || budgetError) return;
     setSaving(true);
     try {
+      // Same fields the order form has always sent. The server gives the order its number and status.
       const body: Record<string, unknown> = {
-        customerName: form.customerName.trim(),
-        orderType:    form.orderType,
-        isUrgent:     form.isUrgent,
-        goldRate: {
-          isFixed:   form.goldRateFixed,
-          ...(form.goldRateFixed && form.fixedRate ? { fixedRate: parseFloat(form.fixedRate) } : {}),
-        },
+        customerName: customerName.trim(), orderType, isUrgent,
+        goldRate: { isFixed: rateFixed, ...(rateFixed && fixedRate ? { fixedRate: parseFloat(fixedRate) } : {}) },
       };
-      if (form.phoneNumber.trim())  body.phoneNumber  = form.phoneNumber.trim();
-      if (form.targetBudget)        body.targetBudget = parseFloat(form.targetBudget);
-      if (form.deliveryDate)        body.deliveryDate = form.deliveryDate;
-      if (form.remarks.trim())      body.remarks      = form.remarks.trim();
+      if (!isStock && phone) body.phoneNumber = settlePhone(phone);
+      if (!isStock && budget) body.targetBudget = parseFloat(budget);
+      if (deliveryDate) body.deliveryDate = deliveryDate;
+      if (remarks.trim()) body.remarks = remarks.trim();
 
-      const res = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? 'Failed to create order');
-
-      setForm(EMPTY);
-      onSuccess();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
-    } finally {
+      const created = await api<Order>('/api/orders', { method: 'POST', body });
+      setOrder(created);
+      setPref('new-order-type', orderType);
+      toast.success(`${created.orderId} created — add its products`);
+      if (onSuccess) { onSuccess(created); onClose(); } else router.push(`/orders/${created._id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The order could not be saved. Please try again.');
       setSaving(false);
     }
   }
 
   return (
-    <>
-      {/* Overlay */}
-      {open && (
-        <div
-          className="fixed inset-0 bg-black/40 z-40 transition-opacity"
-          onClick={handleClose}
-        />
-      )}
-
-      {/* Drawer */}
-      <div
-        className={`fixed top-0 right-0 h-full w-96 bg-white shadow-xl z-50 flex flex-col transition-transform duration-300 ${
-          open ? 'translate-x-0' : 'translate-x-full'
-        }`}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-[#e8e0d4]">
-          <h2 className="font-playfair text-xl font-semibold text-[#1a1a1a]">New Order</h2>
-          <button
-            type="button"
-            onClick={handleClose}
-            className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#f0ebe3] text-[#6b6560] transition-colors"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-4 h-4">
-              <path strokeLinecap="round" d="M6 6l12 12M6 18L18 6" />
-            </svg>
-          </button>
+    <Drawer open onClose={onClose} onSubmit={submit} width="sm" title="New order"
+      subtitle={expectedId ? <>Expected number <span className="code font-semibold text-ink-2">{expectedId}</span></> : 'The order number is given when you save'}
+      footer={<>
+        <span className="mr-auto hidden items-center gap-1 text-xs text-ink-3 sm:flex"><Kbd>⌘</Kbd><Kbd>↵</Kbd> to save</span>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button type="submit" variant="primary" loading={saving}>Create and add products</Button>
+      </>}>
+      <div className="space-y-4">
+        <div>
+          <p className="label">Order type</p>
+          <Segmented<OrderType> className="flex w-full [&>button]:flex-1 [&>button]:justify-center" value={orderType} onChange={changeType}
+            options={[{ value: 'customer', label: 'Customer order' }, { value: 'stock', label: 'Stock order' }]} />
         </div>
 
-        {/* Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+        {isStock ? (
+          <Field label="Name" required error={tried && nameError} hint="Stock orders are saved under this name. No phone or budget is needed.">
+            <Input id="new-order-name" value={customerName} onChange={e => setCustomerName(e.target.value)} invalid={tried && !!nameError} placeholder={STOCK_NAME} />
+          </Field>
+        ) : (
+          <>
+            <Field label="Customer name" required error={tried && nameError}
+              hint={known ? `Returning customer · ${plural(known.orders, 'past order')}, last on ${fmtDate(known.lastOrderAt)}` : customers.length ? 'Start typing to pick a past customer; the phone fills in.' : undefined}>
+              <Combobox id="new-order-name" value={customerName} onChange={setCustomerName} options={options} invalid={tried && !!nameError} placeholder="Full name"
+                onPick={o => { const c = customers.find(x => x.name === o.value); if (c?.phone) setPhone(tidyPhone(c.phone)); }} />
+            </Field>
+            <Field label="Phone" error={phoneError && (tried || phone.length >= 6) ? phoneError : undefined}>
+              <Input type="tel" inputMode="numeric" autoComplete="off" className="num" value={phone} invalid={tried && !!phoneError} placeholder="98765 43210"
+                onChange={e => setPhone(tidyPhone(e.target.value))} onBlur={() => setPhone(settlePhone(phone))} />
+            </Field>
+          </>
+        )}
 
-          {/* Customer Name */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-[#6b6560] uppercase tracking-wider">
-              Customer Name <span className="text-red-500">*</span>
-            </label>
-            <input
-              className={inp}
-              type="text"
-              placeholder="Full name"
-              value={form.customerName}
-              onChange={e => set('customerName', e.target.value)}
-            />
-          </div>
+        <Field label="Delivery date"
+          hint={daysAway == null ? undefined : daysAway < 0 ? <span className="text-warn">This date is in the past.</span> : daysAway === 0 ? 'Due today' : `${plural(daysAway, 'day')} from today`}>
+          <Input type="date" className="num" value={deliveryDate} onChange={e => setDeliveryDate(e.target.value)} />
+          <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {QUICK_DAYS.map(n => (
+              <Button key={n} size="sm" variant={deliveryDate === inDays(n) ? 'soft' : 'secondary'} onClick={() => setDeliveryDate(inDays(n))} title={fmtDate(inDays(n))}>+{n} days</Button>
+            ))}
+            {deliveryDate && <Button size="sm" variant="ghost" onClick={() => setDeliveryDate('')}>Clear</Button>}
+          </span>
+        </Field>
 
-          {/* Phone Number */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-[#6b6560] uppercase tracking-wider">Phone Number</label>
-            <input
-              className={inp}
-              type="tel"
-              placeholder="+91 98765 43210"
-              value={form.phoneNumber}
-              onChange={e => set('phoneNumber', e.target.value)}
-            />
-          </div>
-
-          {/* Order Type */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-[#6b6560] uppercase tracking-wider">
-              Order Type <span className="text-red-500">*</span>
-            </label>
-            <Toggle
-              options={[{ label: 'Stock', value: 'stock' }, { label: 'Customer', value: 'customer' }]}
-              value={form.orderType}
-              onChange={v => set('orderType', v as 'stock' | 'customer')}
-            />
-          </div>
-
-          {/* Is Urgent */}
-          <div className="flex items-center gap-3">
-            <input
-              id="urgent"
-              type="checkbox"
-              checked={form.isUrgent}
-              onChange={e => set('isUrgent', e.target.checked)}
-              className="w-4 h-4 rounded border-[#ddd5c8] accent-[#456158]"
-            />
-            <label htmlFor="urgent" className="text-sm text-[#1a1a1a] select-none cursor-pointer">
-              Mark as Urgent
-            </label>
-          </div>
-
-          {/* Gold Rate */}
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-[#6b6560] uppercase tracking-wider">Gold Rate</label>
-            <Toggle
-              options={[{ label: 'Not Fixed', value: 'false' }, { label: 'Fixed', value: 'true' }]}
-              value={form.goldRateFixed ? 'true' : 'false'}
-              onChange={v => set('goldRateFixed', v === 'true')}
-            />
-            {form.goldRateFixed && (
-              <input
-                className={inp}
-                type="number"
-                min={0}
-                step={0.01}
-                placeholder="Rate per gram (₹)"
-                value={form.fixedRate}
-                onChange={e => set('fixedRate', e.target.value)}
-              />
-            )}
-          </div>
-
-          {/* Target Budget */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-[#6b6560] uppercase tracking-wider">Target Budget (₹)</label>
-            <input
-              className={inp}
-              type="number"
-              min={0}
-              placeholder="e.g. 50000"
-              value={form.targetBudget}
-              onChange={e => set('targetBudget', e.target.value)}
-            />
-          </div>
-
-          {/* Delivery Date */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-[#6b6560] uppercase tracking-wider">Delivery Date</label>
-            <input
-              className={inp}
-              type="date"
-              value={form.deliveryDate}
-              onChange={e => set('deliveryDate', e.target.value)}
-            />
-          </div>
-
-          {/* Remarks */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-[#6b6560] uppercase tracking-wider">Remarks</label>
-            <textarea
-              className={`${inp} resize-none`}
-              rows={3}
-              placeholder="Any special instructions…"
-              value={form.remarks}
-              onChange={e => set('remarks', e.target.value)}
-            />
-          </div>
-
-          {/* Inline error */}
-          {error && (
-            <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
+        <div className="rounded-md border border-line p-3">
+          <Switch checked={rateFixed} onChange={setRateFixed} label="Gold rate is fixed for this order" />
+          {rateFixed && (
+            <Field className="mt-3" label="Fixed rate" error={tried && rateError} hint="Per gram. Leave empty to fill it in later.">
+              <Input type="number" inputMode="decimal" min={0} step="0.01" className="num" prefix="₹" suffix="/ g" value={fixedRate} invalid={tried && !!rateError} autoFocus
+                onChange={e => setFixedRate(e.target.value)} placeholder="0.00" />
+            </Field>
           )}
-        </form>
-
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-[#e8e0d4]">
-          <button
-            type="submit"
-            onClick={handleSubmit}
-            disabled={saving}
-            className="w-full py-2.5 bg-[#456158] text-white text-sm font-semibold rounded-lg hover:bg-[#3a5049] active:bg-[#304340] transition-colors disabled:opacity-60"
-          >
-            {saving ? 'Creating…' : 'Create Order'}
-          </button>
         </div>
+
+        {!isStock && (
+          <Field label="Target budget" error={tried && budgetError}>
+            <Input type="number" inputMode="numeric" min={0} className="num" prefix="₹" value={budget} invalid={tried && !!budgetError} onChange={e => setBudget(e.target.value)} placeholder="e.g. 50000" />
+          </Field>
+        )}
+
+        <div className="rounded-md border border-line p-3">
+          <Switch checked={isUrgent} onChange={setIsUrgent} label="Urgent" />
+          <p className="mt-1 text-xs text-ink-3">Urgent orders are flagged in the list and on the board.</p>
+        </div>
+
+        <Field label="Remarks">
+          <Textarea value={remarks} onChange={e => setRemarks(e.target.value)} placeholder="Any special instructions" />
+        </Field>
+
+        {error && <ErrorNote>{error}</ErrorNote>}
       </div>
-    </>
+    </Drawer>
   );
 }

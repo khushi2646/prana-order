@@ -77,8 +77,16 @@ export async function DELETE(_request: NextRequest, { params }: Ctx) {
     const versionIndex = product.versions.findIndex(v => v.versionNumber === vNum);
     if (versionIndex === -1) return NextResponse.json({ message: 'Version not found' }, { status: 404 });
 
+    const removed = product.versions[versionIndex];
     product.versions.splice(versionIndex, 1);
     product.markModified('versions');
+    // Same shape as the "Version N added" entry, so the history reads as a pair.
+    product.changelog.push({
+      field:     'versions',
+      oldValue:  removed?.name ? `Version ${vNum} (${removed.name})` : `Version ${vNum}`,
+      newValue:  `Version ${vNum} deleted`,
+      changedAt: new Date(),
+    });
 
     const updated = await product.save();
     return NextResponse.json(updated);

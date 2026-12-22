@@ -55,7 +55,7 @@ Server helpers: `@/lib/http` (`jsonCached`, `fail`, `requirePassword`), `@/lib/n
    (`stockKey` does it for matching). Never compare raw size strings.
 2. Bracelets: size list depends on style (`sizeOptions(category, style)` / `ProductSizeInput`).
 5. Products exist in the catalogue before they are ordered: the order "Add product" flow only picks an existing catalogue product, then its version. Vendor pieces stay.
-6. **Hands off** the logic of the combined diamond requirement / stock check beyond what is listed for your screen. A list of fixes is still to come.
+6. (Dropped by the owner.) Do not rework how the combined diamond requirement / stock check is calculated beyond what your assignment lists.
 10. Orders have `status: 'open' | 'closed'` set by the server on every write (`isOrderClosed(order)` in the browser; falls back to working it out on old records).
     Order lines can be `isCancelled`; cancelled lines are ignored by the board, totals and the close rule (`activeProducts`).
 Product codes carry a category prefix (`RNG-P0317`). MongoDB connection code stays exactly as it is.

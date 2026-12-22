@@ -1,11 +1,14 @@
 'use client';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { SWRConfig } from 'swr';
-import { keys, persistentCache, prefetch, swrDefaults } from '@/lib/client';
+import { SWRConfig, useSWRConfig } from 'swr';
+import { bindMutate, keys, persistentCache, prefetch, swrDefaults } from '@/lib/client';
 import { OverlayHost } from '@/components/ui';
 
 const noop = () => () => {};
 export const useMounted = () => useSyncExternalStore(noop, () => true, () => false);
+
+/** Hands the cache-bound mutate to the data layer before any child renders. */
+function BindMutate() { bindMutate(useSWRConfig().mutate); return null; }
 
 /** Data cache + toasts/dialogs. Children render once the browser cache is available, so screens paint with data. */
 export default function Providers({ children }: { children: ReactNode }) {
@@ -20,6 +23,7 @@ export default function Providers({ children }: { children: ReactNode }) {
 
   return (
     <SWRConfig value={{ ...swrDefaults, provider }}>
+      <BindMutate />
       {children}
       <OverlayHost />
     </SWRConfig>

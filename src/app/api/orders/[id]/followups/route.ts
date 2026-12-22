@@ -21,15 +21,19 @@ export async function POST(request: NextRequest, { params }: Ctx) {
       );
     }
 
-    const body = await request.json() as { notes?: unknown };
+    const body = await request.json() as { notes?: unknown; date?: unknown };
     if (!body.notes) {
       return NextResponse.json({ message: 'notes is required' }, { status: 400 });
     }
 
+    // Optional `date` (yyyy-mm-dd) for a follow-up that happened on an earlier day; defaults to now.
+    const given = typeof body.date === 'string' && body.date ? new Date(body.date) : null;
+    const when = given && !Number.isNaN(given.getTime()) ? given : new Date();
+
     const updated = await Order.findByIdAndUpdate(
       id,
       {
-        $push: { followUps: { date: new Date(), notes: body.notes } },
+        $push: { followUps: { date: when, notes: body.notes } },
         $set:  { updatedAt: new Date() },
       },
       { new: true, runValidators: true },

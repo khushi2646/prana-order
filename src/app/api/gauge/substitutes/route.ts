@@ -2,29 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import { connectDiamondLedger } from '@/lib/mongodb';
 import DiamondGauge from '@/models/DiamondGauge';
-
-// ── Helper ────────────────────────────────────────────────────────────────────
-
-interface LedgerEntry {
-  shape?:  string;
-  size?:   string;
-  colour?: string;
-  type?:   string;
-  pieces?: number;
-}
-
-function ledgerStock(entries: LedgerEntry[], shape: string, sizeStr: string): number {
-  const s  = shape.toUpperCase();
-  const sz = sizeStr.toUpperCase();
-  const matched = entries.filter(e =>
-    (e.shape  || '').toUpperCase() === s  &&
-    (e.size   || '').toUpperCase() === sz &&
-    (e.colour || 'WHITE').toUpperCase() === 'WHITE'
-  );
-  const inPcs  = matched.filter(e => e.type === 'IN' ).reduce((n, e) => n + (e.pieces || 0), 0);
-  const outPcs = matched.filter(e => e.type === 'OUT').reduce((n, e) => n + (e.pieces || 0), 0);
-  return inPcs - outPcs;
-}
+import { buildStock, stockKey, type LedgerEntry } from '@/lib/domain';
 
 // ── GET /api/gauge/substitutes?shape=ROUND&L=1.30&W=&requiredPcs=20 ──────────
 
@@ -66,11 +44,13 @@ export async function GET(request: NextRequest) {
     const ledgerDoc = await dlConn.collection<LedgerDoc>('data').findOne({ _id: 'ledger' });
     const entries: LedgerEntry[] = ledgerDoc?.entries || [];
 
+    // Stock is matched on shape + canonical size + colour (stockKey), so "1.3", "1.30" and "1.30X1.30" are one stone.
+    const stock = buildStock(entries);
     const substitutes = candidates
       .map(c => ({
         sizeStr:        c.sizeStr,
         caratPerStone:  c.caratPerStone,
-        availableStock: ledgerStock(entries, c.shape, c.sizeStr),
+        availableStock: stock.get(stockKey(c.shape, c.sizeStr, 'WHITE'))?.netPcs ?? 0,
       }))
       .filter(s => s.availableStock >= requiredPcs);
 

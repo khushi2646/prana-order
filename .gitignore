@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local data backups written by scripts/migrate-2026-12.mjs
+ledger-backup-*.json

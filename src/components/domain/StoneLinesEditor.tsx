@@ -12,9 +12,9 @@ export const EMPTY_STONE_LINE: StoneLine = { stoneType: 'Diamond', shape: '', si
 
 /** Diamond / colour-stone totals for a set of lines (same rule the server uses when saving). */
 export function stoneTotals(lines: StoneLine[]) {
-  let dW = 0, dP = 0, cW = 0, cP = 0, cost = 0;
+  let dW = 0, dP = 0, cW = 0, cP = 0;
   for (const l of lines) { if (DIAMOND.has(l.stoneType ?? '')) { dW += l.totalWeight ?? 0; dP += l.count ?? 0; } else if (l.stoneType) { cW += l.totalWeight ?? 0; cP += l.count ?? 0; } }
-  return { dW: +dW.toFixed(3), dP, cW: +cW.toFixed(3), cP, cost };
+  return { dW: +dW.toFixed(3), dP, cW: +cW.toFixed(3), cP };
 }
 
 /**
